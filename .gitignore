@@ -1,0 +1,33 @@
+# Local app data (private — never commit)
+/data/
+/source/data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+
+# Local build outputs
+/思绪锚点.exe
+/思绪记录.exe
+/ThoughtAnchor.exe
+/build/
+/dist/
+*.spec
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Design explorations and local notes
+/icon-candidates/
+/icon-candidates-v2/
+/icon-candidates-v3/
+
+# OS / editors
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
