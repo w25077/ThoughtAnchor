@@ -149,7 +149,7 @@
 - `source\assets\`：应用图标（`app_icon.png` / `app.ico` / `app_icon.svg`）
 - `source\qqrec\update.py`：GitHub 版本检查、下载校验与自动替换
 - `source\qqrec\changelog.py`：内置更新公告（每个新版本首次启动时读取）
-- `.github\workflows\release.yml`：推送 `v*` 标签后自动编译并发布 Release（资产：`ThoughtAnchor.exe`、`SHA256SUMS.txt`）
+- `.github\workflows\release.yml`：推送 `v*` 标签后自动编译并发布 Release（资产：`ThoughtAnchor.exe`、`SHA256SUMS.txt`）；Release 已存在时会更新说明并覆盖上传资产，也支持在 Actions 页面手动指定已有标签重建
 - `release-notes.md`：发布说明，随版本更新
 - `source\build_exe.ps1`：一键重新打包脚本
 
@@ -168,8 +168,9 @@ powershell -ExecutionPolicy Bypass -File .\source\build_exe.ps1
 
 1. 更新 `source\qqrec\__init__.py` 的版本号、`source\qqrec\changelog.py` 的更新公告和 `release-notes.md`。
 2. 提交并推送代码，然后推送形如 `v1.2.0` 的标签。
-3. GitHub Actions 会自动构建 `ThoughtAnchor.exe` 并生成 `SHA256SUMS.txt`，创建 GitHub Release。
-4. 已安装旧版本的用户会在应用内收到新版本提示，确认后自动更新到该 Release。
+3. GitHub Actions 会自动构建 `ThoughtAnchor.exe` 并生成 `SHA256SUMS.txt`，创建 GitHub Release；如果已经通过 GitHub 页面或 API 提前创建了同名 Release，工作流也能识别并更新资产，不会因重复创建而失败。
+4. 需要重建某个已有版本时，在 Actions 页面手动运行 `Build and Release`，在 `tag` 输入框填写已有标签（例如 `v1.2.1`）即可。
+5. 已安装旧版本的用户会在应用内收到新版本提示，确认后自动更新到该 Release。
 
 开发/诊断：
 
