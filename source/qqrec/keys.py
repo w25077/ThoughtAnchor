@@ -1,7 +1,9 @@
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
+import re
 import struct
 import time
 from collections import deque
@@ -27,6 +29,15 @@ IV_OFFSET = DATA_END                # 4048
 CODEC_SIG = struct.pack(
     "<16I", 2, 16, 32, 16, 16, 4096, 99, 48, 20, 0, 0, 2, 0, 0, 3, 0
 )
+
+# NTQQ calls sqlite3_key_v2 with a C string passphrase (16 or 32 printable
+# ASCII chars). Newer QQ builds may change the internal codec_ctx layout that
+# holds the already-derived key, so scanning for the passphrase itself is a
+# version-independent fallback.
+PASSPHRASE_RE = re.compile(rb"(?<![\x20-\x7e])(?:[\x20-\x7e]{16}|[\x20-\x7e]{32})\x00")
+PASSPHRASE_KDF_ITER = 4000
+PASSPHRASE_SCAN_SECONDS = 25.0
+PASSPHRASE_CHUNK_OVERLAP = 128
 
 
 class KeyExtractionError(RuntimeError):
@@ -171,6 +182,113 @@ def _find_key_in_buffers(buffers: List[bytes], page1: bytes) -> Optional[bytes]:
     return None
 
 
+def _derive_passphrase_key(passphrase: bytes, page1: bytes) -> Optional[bytes]:
+    """Derive an NTQQ SQLCipher key from the ASCII passphrase and verify it."""
+    try:
+        key = hashlib.pbkdf2_hmac(
+            "sha512", passphrase, page1[:16], PASSPHRASE_KDF_ITER, dklen=32
+        )
+    except Exception:
+        return None
+    return key if _fast_key_check(key, page1) else None
+
+
+def _scan_codec_windows(
+    pm: winmem.ProcessMemory,
+    targets: Dict[str, Dict[str, Any]],
+    found: Dict[str, str],
+    private_only: bool,
+) -> None:
+    """Scan SQLCipher codec_ctx-like structures and test nearby key pointers.
+
+    The original implementation assumed the salt pointer is always the first
+    qword at hit+0x40. Newer builds may move/expand fields, so inspect every
+    pointer-sized value in the surrounding window instead of one fixed offset.
+    """
+    hits = winmem.search_everywhere(
+        pm,
+        CODEC_SIG,
+        private_only=private_only,
+        overlap=len(CODEC_SIG) - 1,
+        max_hits=250,
+    )
+    if not hits:
+        return
+    for hit in hits:
+        if len(found) >= len(targets):
+            return
+        window = pm.read(hit, 0x140)
+        if not window:
+            continue
+        ptrs: List[int] = []
+        for off in range(0, len(window) - 7, 8):
+            value = struct.unpack_from("<Q", window, off)[0]
+            if 0x10000 <= value < 0x7FFFFFFFFFFF:
+                ptrs.append(value)
+        if not ptrs:
+            continue
+        pending_salts: List[str] = []
+        for ptr in ptrs:
+            salt = pm.read(ptr, 16)
+            if not salt:
+                continue
+            salt_hex = salt.hex()
+            if salt_hex in targets and salt_hex not in found and salt_hex not in pending_salts:
+                pending_salts.append(salt_hex)
+        if not pending_salts:
+            continue
+        buffers = _collect_candidate_buffers(pm, ptrs)
+        for salt_hex in pending_salts:
+            key = _find_key_in_buffers(buffers, targets[salt_hex]["page1"])
+            if key:
+                found[salt_hex] = key.hex()
+                LOG.info("已从 QQ 进程内存提取 %s 的密钥", targets[salt_hex]["name"])
+
+
+def _scan_passphrases(
+    pm: winmem.ProcessMemory,
+    targets: Dict[str, Dict[str, Any]],
+    found: Dict[str, str],
+    seen: set,
+    private_only: bool,
+    deadline: float,
+) -> None:
+    """Find the NTQQ ASCII passphrase in memory and derive every DB key from it."""
+    if len(found) >= len(targets):
+        return
+    for _base, data in pm.iter_chunks(
+        private_only=private_only, chunk_size=4 * 1024 * 1024, overlap=PASSPHRASE_CHUNK_OVERLAP
+    ):
+        if time.monotonic() >= deadline:
+            LOG.info("内存口令扫描达到 %.0f 秒上限，已停止", PASSPHRASE_SCAN_SECONDS)
+            return
+        for match in PASSPHRASE_RE.finditer(data):
+            if time.monotonic() >= deadline:
+                LOG.info("内存口令扫描达到 %.0f 秒上限，已停止", PASSPHRASE_SCAN_SECONDS)
+                return
+            candidate = match.group(0)[:-1]
+            if candidate in seen:
+                continue
+            seen.add(candidate)
+            pending = [salt for salt in targets if salt not in found]
+            if not pending:
+                return
+            probe = pending[0]
+            key = _derive_passphrase_key(candidate, targets[probe]["page1"])
+            if not key:
+                continue
+            # All QQ databases use the same passphrase but different KDF salts.
+            for salt in pending:
+                if salt in found:
+                    continue
+                derived = key if salt == probe else _derive_passphrase_key(candidate, targets[salt]["page1"])
+                if derived:
+                    found[salt] = derived.hex()
+                    LOG.info("已通过内存口令提取 %s 的密钥", targets[salt]["name"])
+            if len(found) >= len(targets):
+                return
+
+
 def extract_keys_from_qq(
     account_dir: Path,
     db_names: Iterable[str] = DB_NAMES,
@@ -188,22 +306,38 @@ def extract_keys_from_qq(
     if not targets:
         raise KeyExtractionError("没有可用的 QQ 数据库文件")
 
-    pids = winmem.list_process_ids("QQ.exe")
-    if not pids:
+    entries = winmem.list_process_entries("QQ.exe")
+    if not entries:
         raise KeyExtractionError("QQ 未在运行，且本地没有可用的密钥缓存。请先登录 QQ 后重新运行。")
+    pids = [pid for pid, _ppid in entries]
+    pid_set = set(pids)
+    root_pids = {pid for pid, ppid in entries if ppid not in pid_set}
 
-    scored: List[Tuple[int, int]] = []
+    scored: List[Tuple[int, int, int]] = []
     for pid in pids:
         try:
             with winmem.ProcessMemory(pid) as pm:
                 has_wrapper = 1 if pm.has_module("wrapper.node") else 0
-            scored.append((pid, has_wrapper))
+            scored.append((pid, has_wrapper, 1 if pid in root_pids else 0))
         except Exception:
             continue
-    scored.sort(key=lambda x: x[1], reverse=True)
-    ordered = [pid for pid, _ in scored]
+    if not scored:
+        LOG.warning(
+            "检测到 %d 个 QQ.exe 进程，但都打不开其内存（可能 QQ 以管理员身份运行，或当前用户权限不同）",
+            len(pids),
+        )
+    # The logged-in root QQ process owns the database passphrase; helpers may
+    # have wrapper.node too, so root comes first and wrapper-loaded next.
+    scored.sort(key=lambda x: (x[2], x[1]), reverse=True)
+    ordered = [pid for pid, _has_wrapper, _is_root in scored]
+    wrapper_pids = [pid for pid, has_wrapper, _is_root in scored if has_wrapper]
+    passphrase_pids = [pid for pid, has_wrapper, is_root in scored if is_root or has_wrapper]
+    if not passphrase_pids:
+        passphrase_pids = ordered[:1]
 
     found: Dict[str, str] = {}
+
+    # 1) Fast path: codec_ctx-like structures plus nearby key pointers.
     for pid in ordered:
         if len(found) >= len(targets):
             break
@@ -216,34 +350,37 @@ def extract_keys_from_qq(
             for private_only in (True, False):
                 if len(found) >= len(targets):
                     break
-                hits = winmem.search_everywhere(
-                    pm, CODEC_SIG, private_only=private_only, overlap=len(CODEC_SIG) - 1, max_hits=200
-                )
-                if not hits:
-                    continue
-                for hit in hits:
-                    if len(found) >= len(targets):
-                        break
-                    raw_ptrs = pm.read(hit + 0x40, 0x38)
-                    if not raw_ptrs or len(raw_ptrs) < 0x38:
-                        continue
-                    ptrs = struct.unpack("<7Q", raw_ptrs)
-                    salt = pm.read(ptrs[0], 16) if ptrs[0] else None
-                    if not salt:
-                        continue
-                    salt_hex = salt.hex()
-                    if salt_hex not in targets or salt_hex in found:
-                        continue
-                    page1 = targets[salt_hex]["page1"]
-                    buffers = _collect_candidate_buffers(pm, ptrs)
-                    key = _find_key_in_buffers(buffers, page1)
-                    if key:
-                        found[salt_hex] = key.hex()
-                        LOG.info("已从 QQ 进程内存提取 %s 的密钥", targets[salt_hex]["name"])
-                if hits and private_only:
-                    break
+                _scan_codec_windows(pm, targets, found, private_only)
         finally:
             pm.close()
+
+    # 2) Version-independent fallback: scan for the C-string passphrase that
+    #    NTQQ passes to sqlite3_key_v2 and derive each DB's key with its salt.
+    if len(found) < len(targets):
+        LOG.info(
+            "codec 结构密钥未全部命中，尝试扫描 QQ 内存中的数据库口令 (%d/%d 已找到)",
+            len(found), len(targets),
+        )
+        fallback_pids = passphrase_pids[:2]
+        seen = set()
+        deadline = time.monotonic() + PASSPHRASE_SCAN_SECONDS
+        for pid in fallback_pids:
+            if len(found) >= len(targets) or time.monotonic() >= deadline:
+                break
+            try:
+                pm = winmem.ProcessMemory(pid)
+            except Exception:
+                continue
+            try:
+                _scan_passphrases(pm, targets, found, seen, True, deadline)
+            finally:
+                pm.close()
+
+    if not found:
+        LOG.warning(
+            "未能从 QQ 进程内存中找到可用密钥（QQ 进程 %d 个，wrapper 进程 %d 个）",
+            len(ordered), len(wrapper_pids),
+        )
 
     result: Dict[str, str] = {}
     for salt_hex, info in targets.items():
@@ -306,6 +443,8 @@ def ensure_keys(
                     except Exception:
                         pass
                 save_key_cache(cache_path, cache)
+            else:
+                log.warning("密钥提取尝试 %d/3 未找到任何密钥", attempt)
             remaining = [n for n in missing if n not in chosen]
             if not remaining:
                 break
@@ -326,7 +465,8 @@ def ensure_keys(
     if still_missing:
         raise KeyExtractionError(
             "无法获取以下数据库的密钥: " + ", ".join(still_missing) +
-            "。请确认已登录 QQ 并保持运行后重试；如果 QQ 刚更新或切换账号，也可能需要重新登录一次。"
+            "。请确认 QQ 已登录并保持运行；如果刚更新或切换 QQ 账号，请重新登录一次后再试。"
+            "若持续失败，请确认 QQ 与思绪锚点在同一 Windows 用户下运行（QQ 若以管理员身份运行，普通权限程序无法读取其内存）。"
         )
 
     return {name: {"key": chosen[name], "salt": salt_by_db[name]} for name in names}

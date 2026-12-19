@@ -66,23 +66,28 @@ psapi.GetModuleBaseNameW.argtypes = [wt.HANDLE, wt.HMODULE, wt.LPWSTR, wt.DWORD]
 psapi.GetModuleBaseNameW.restype = wt.DWORD
 
 
-def list_process_ids(exe_name: str = "QQ.exe") -> List[int]:
+def list_process_entries(exe_name: str = "QQ.exe") -> List[Tuple[int, int]]:
+    """Return (pid, parent_pid) for processes matching exe_name."""
     target = exe_name.lower()
     snap = k32.CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
     if not snap or snap == wt.HANDLE(-1).value:
         return []
-    pids: List[int] = []
+    entries: List[Tuple[int, int]] = []
     try:
         pe = PROCESSENTRY32W()
         pe.dwSize = ctypes.sizeof(PROCESSENTRY32W)
         ok = k32.Process32FirstW(snap, ctypes.byref(pe))
         while ok:
             if pe.szExeFile.lower() == target:
-                pids.append(int(pe.th32ProcessID))
+                entries.append((int(pe.th32ProcessID), int(pe.th32ParentProcessID)))
             ok = k32.Process32NextW(snap, ctypes.byref(pe))
     finally:
         k32.CloseHandle(snap)
-    return pids
+    return entries
+
+
+def list_process_ids(exe_name: str = "QQ.exe") -> List[int]:
+    return [pid for pid, _ppid in list_process_entries(exe_name)]
 
 
 class ProcessMemory:

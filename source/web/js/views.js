@@ -2297,7 +2297,7 @@
       '<div class="info-row"><span class="info-key">' + icon('database') + '数据库大小</span><span class="info-val">' + fmtBytes(ov.db && ov.db.size_bytes) + '</span></div>' +
       '<div class="info-row"><span class="info-key">' + icon('layers') + '已记录消息</span><span class="info-val">' + fmtInt(t.messages || 0) + ' 条 · ' + fmtInt(t.segments || 0) + ' 片段</span></div>' +
       '<div class="info-row"><span class="info-key">' + icon('folder') + '数据目录</span><span class="info-val mono ellipsis" title="' + esc((ov.db && ov.db.path) || '') + '">' + esc((ov.db && ov.db.path) || '—') + '</span></div>' +
-      '<div class="info-row"><span class="info-key">' + icon('cpu') + '版本</span><span class="info-val">思绪锚点 v' + esc((ov.app && ov.app.version) || '1.2.0') + ' · Schema v' + esc((ov.app && ov.app.schema_version) || '1') + '</span></div>' +
+      '<div class="info-row"><span class="info-key">' + icon('cpu') + '版本</span><span class="info-val">思绪锚点 v' + esc((ov.app && ov.app.version) || '1.2.1') + ' · Schema v' + esc((ov.app && ov.app.schema_version) || '1') + '</span></div>' +
       '</div>' +
       '<div class="system-actions">' +
       '<button type="button" class="btn btn-ghost" id="btn-open-folder">' + icon('folder') + '打开数据文件夹</button>' +
@@ -2306,7 +2306,7 @@
       '</div></div>' +
       '<div class="card settings-card update-card">' +
       '<div class="card-head"><div><div class="card-title">' + icon('refresh') + '版本更新</div><div class="card-sub">从 GitHub Releases 检查新版本；下载后自动替换并重启</div></div>' +
-      '<span class="update-current-pill">当前 v' + esc((ov.app && ov.app.version) || '1.2.0') + '</span></div>' +
+      '<span class="update-current-pill">当前 v' + esc((ov.app && ov.app.version) || '1.2.1') + '</span></div>' +
       '<div class="update-panel">' +
       '<div class="update-panel-text"><b>自动检查更新已开启</b><span>启动时会静默检查一次；发现新版本会弹窗询问，由你决定是否更新。</span></div>' +
       '<button type="button" class="btn btn-primary" id="btn-check-update">' + icon('refresh') + '<span>检查更新</span></button>' +
