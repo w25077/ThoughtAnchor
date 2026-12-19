@@ -431,6 +431,7 @@
     const f = rec.filters;
     return {
       chat: f.chat || '',
+      target: f.target || '',
       reason: f.reason || '',
       kind: f.kind || '',
       date_from: f.date_from || '',
@@ -447,6 +448,10 @@
     if (f.chat) {
       const c = chats.find(function (x) { return x.chat_key === f.chat; });
       parts.push('会话: ' + (c ? c.name : f.chat));
+    }
+    if (f.target) {
+      const t = aiTargetList().find(function (x) { return x.key === f.target; });
+      parts.push('锚点对象: ' + (t ? (t.kind === 'me' ? '我' : t.name) : f.target));
     }
     if (f.reason) parts.push('锚点: ' + ((REASON_META[f.reason] || {}).label || f.reason));
     if (f.kind) parts.push('类型: ' + ((KIND_META[f.kind] || {}).label || f.kind));
@@ -474,11 +479,50 @@
       '<div class="skeleton-card glass"><div class="sk-line w30"></div><div class="sk-line w60"></div><div class="sk-bubble right"></div><div class="sk-bubble left"></div></div>';
   }
 
+  function datePresetRange(preset) {
+    const today = todayStr();
+    if (preset === 'today') return { from: today, to: today };
+    if (preset === '7d') return { from: addDaysStr(today, -6), to: today };
+    if (preset === '30d') return { from: addDaysStr(today, -29), to: today };
+    return { from: '', to: '' };
+  }
+
+  function activeDatePreset() {
+    const f = state.records.filters;
+    if (!f.date_from && !f.date_to) return 'all';
+    const presets = ['today', '7d', '30d'];
+    for (let i = 0; i < presets.length; i++) {
+      const r = datePresetRange(presets[i]);
+      if (f.date_from === r.from && f.date_to === r.to) return presets[i];
+    }
+    return '';
+  }
+
+  function datePresetHTML() {
+    const active = activeDatePreset();
+    const items = [['all', '全部时间'], ['today', '今天'], ['7d', '近 7 天'], ['30d', '近 30 天']];
+    return items.map(function (it) {
+      return '<button type="button" class="chip' + (active === it[0] ? ' active' : '') + '" data-date-preset="' + it[0] + '">' + esc(it[1]) + '</button>';
+    }).join('');
+  }
+
+  function targetFilterChipsHTML() {
+    const selected = state.records.filters.target || '';
+    const targets = aiTargetList();
+    let html = '<button type="button" class="filter-chip' + (!selected ? ' active' : '') + '" data-target-filter=""><span>全部对象</span></button>';
+    targets.forEach(function (t) {
+      const label = t.kind === 'me' ? '我' : t.name;
+      html += '<button type="button" class="filter-chip' + (selected === t.key ? ' active' : '') + '" data-target-filter="' + esc(t.key) + '" title="' + esc(t.kind === 'me' ? '我（自己）' : t.label) + '">' +
+        icon(t.kind === 'me' ? 'user' : 'users') + '<span>' + esc(label) + '</span></button>';
+    });
+    return html;
+  }
+
   function chatFilterItemsHTML() {
     const chats = (state.chats && state.chats.chats) || [];
     const selected = state.records.filters.chat || '';
-    const c2c = chats.filter(function (c) { return c.chat_type === 'c2c'; });
-    const group = chats.filter(function (c) { return c.chat_type === 'group'; });
+    const tab = state.records.chatTab === 'group' ? 'group' : 'c2c';
+    const list = chats.filter(function (c) { return (c.chat_type === 'group' ? 'group' : 'c2c') === tab; });
     function item(c) {
       return (
         '<button type="button" class="chat-filter-item ' + (selected === c.chat_key ? 'active ' : '') + '" data-chat-filter="' + esc(c.chat_key) + '" title="' + esc(c.name + ' · ' + c.captured_count + ' 条记录') + '">' +
@@ -488,9 +532,38 @@
       );
     }
     let html = '<button type="button" class="chat-filter-item all ' + (!selected ? 'active ' : '') + '" data-chat-filter=""><span class="cf-all-icon">' + icon('layers') + '</span><span class="cf-name">全部会话</span><span class="cf-count">' + chats.length + '</span></button>';
-    if (c2c.length) html += '<div class="chat-group-label">' + icon('message') + '私聊 <span>' + c2c.length + '</span></div>' + c2c.map(item).join('');
-    if (group.length) html += '<div class="chat-group-label">' + icon('users') + '群聊 <span>' + group.length + '</span></div>' + group.map(item).join('');
+    if (!list.length) html += '<div class="chat-empty-hint">较近记录中暂无' + (tab === 'group' ? '群聊' : '私聊') + '会话</div>';
+    html += list.map(item).join('');
     return html;
+  }
+
+  function chatTypeTabsHTML() {
+    const chats = (state.chats && state.chats.chats) || [];
+    const c2c = chats.filter(function (c) { return c.chat_type !== 'group'; }).length;
+    const group = chats.filter(function (c) { return c.chat_type === 'group'; }).length;
+    const tab = state.records.chatTab === 'group' ? 'group' : 'c2c';
+    return (
+      '<button type="button" class="' + (tab === 'c2c' ? 'active' : '') + '" data-chat-tab="c2c">' + icon('message') + '<span>私聊</span><em>' + fmtInt(c2c) + '</em></button>' +
+      '<button type="button" class="' + (tab === 'group' ? 'active' : '') + '" data-chat-tab="group">' + icon('users') + '<span>群聊</span><em>' + fmtInt(group) + '</em></button>'
+    );
+  }
+
+  function syncChatTabWithSelection() {
+    const chats = (state.chats && state.chats.chats) || [];
+    const sel = state.records.filters.chat || '';
+    if (sel) {
+      const c = chats.find(function (x) { return x.chat_key === sel; });
+      if (c) state.records.chatTab = c.chat_type === 'group' ? 'group' : 'c2c';
+    }
+    if (state.records.chatTab !== 'group') state.records.chatTab = 'c2c';
+  }
+
+  function validateRecordTarget() {
+    const target = state.records.filters.target || '';
+    if (!target) return;
+    if (!aiTargetList().some(function (t) { return t.key === target; })) {
+      state.records.filters.target = '';
+    }
   }
 
   function reasonFilterChipsHTML() {
@@ -528,11 +601,20 @@
     $$('#chat-filter-list [data-chat-filter]').forEach(function (b) {
       b.classList.toggle('active', (b.getAttribute('data-chat-filter') || '') === (f.chat || ''));
     });
+    $$('#target-filters [data-target-filter]').forEach(function (b) {
+      b.classList.toggle('active', (b.getAttribute('data-target-filter') || '') === (f.target || ''));
+    });
     $$('#reason-filters [data-reason-filter]').forEach(function (b) {
       b.classList.toggle('active', (b.getAttribute('data-reason-filter') || '') === (f.reason || ''));
     });
     $$('#kind-filters [data-kind-filter]').forEach(function (b) {
       b.classList.toggle('active', (b.getAttribute('data-kind-filter') || '') === (f.kind || ''));
+    });
+    $$('#date-presets [data-date-preset]').forEach(function (b) {
+      b.classList.toggle('active', (b.getAttribute('data-date-preset') || '') === (activeDatePreset() || ''));
+    });
+    $$('#chat-type-tabs [data-chat-tab]').forEach(function (b) {
+      b.classList.toggle('active', (b.getAttribute('data-chat-tab') || '') === (rec.chatTab || 'c2c'));
     });
     const dateFrom = $('#filter-date-from');
     const dateTo = $('#filter-date-to');
@@ -723,10 +805,11 @@
     if (rec._lastQuery === qj) return;
     rec._lastQuery = qj;
     if (Object.keys(q).length === 0) {
-      rec.filters = { chat: '', reason: '', kind: '', date_from: '', date_to: '', q: '' };
+      rec.filters = { chat: '', target: '', reason: '', kind: '', date_from: '', date_to: '', q: '' };
       return;
     }
     if (q.chat !== undefined) rec.filters.chat = q.chat || '';
+    if (q.target !== undefined) rec.filters.target = q.target || '';
     if (q.reason !== undefined) rec.filters.reason = q.reason || '';
     if (q.kind !== undefined) rec.filters.kind = q.kind || '';
     if (q.date_from !== undefined) rec.filters.date_from = q.date_from || '';
@@ -771,6 +854,55 @@
         loadRecords(true);
       });
     }
+    const chatTabs = $('#chat-type-tabs', view);
+    if (chatTabs) {
+      chatTabs.addEventListener('click', function (e) {
+        const btn = e.target.closest('[data-chat-tab]');
+        if (!btn) return;
+        const tab = btn.getAttribute('data-chat-tab') === 'group' ? 'group' : 'c2c';
+        if (tab === rec.chatTab) return;
+        const prev = rec.filters.chat || '';
+        rec.chatTab = tab;
+        if (prev) {
+          const chats = (state.chats && state.chats.chats) || [];
+          const c = chats.find(function (x) { return x.chat_key === prev; });
+          if (!c || (c.chat_type === 'group' ? 'group' : 'c2c') !== tab) rec.filters.chat = '';
+        }
+        const list = $('#chat-filter-list', view);
+        if (list) list.innerHTML = chatFilterItemsHTML();
+        chatTabs.innerHTML = chatTypeTabsHTML();
+        syncRecordsFilterUI();
+        if ((rec.filters.chat || '') !== prev) {
+          rec.offset = 0;
+          loadRecords(true);
+        }
+      });
+    }
+    const targetWrap = $('#target-filters', view);
+    if (targetWrap) {
+      targetWrap.addEventListener('click', function (e) {
+        const btn = e.target.closest('[data-target-filter]');
+        if (!btn) return;
+        const val = btn.getAttribute('data-target-filter') || '';
+        rec.filters.target = (val && rec.filters.target === val) ? '' : val;
+        rec.offset = 0;
+        syncRecordsFilterUI();
+        loadRecords(true);
+      });
+    }
+    const datePresets = $('#date-presets', view);
+    if (datePresets) {
+      datePresets.addEventListener('click', function (e) {
+        const btn = e.target.closest('[data-date-preset]');
+        if (!btn) return;
+        const range = datePresetRange(btn.getAttribute('data-date-preset') || 'all');
+        rec.filters.date_from = range.from;
+        rec.filters.date_to = range.to;
+        rec.offset = 0;
+        syncRecordsFilterUI();
+        loadRecords(true);
+      });
+    }
     const reasonWrap = $('#reason-filters', view);
     if (reasonWrap) {
       reasonWrap.addEventListener('click', function (e) {
@@ -797,12 +929,12 @@
     }
     const dateFrom = $('#filter-date-from', view);
     const dateTo = $('#filter-date-to', view);
-    if (dateFrom) dateFrom.addEventListener('change', function () { rec.filters.date_from = dateFrom.value || ''; rec.offset = 0; loadRecords(true); });
-    if (dateTo) dateTo.addEventListener('change', function () { rec.filters.date_to = dateTo.value || ''; rec.offset = 0; loadRecords(true); });
+    if (dateFrom) dateFrom.addEventListener('change', function () { rec.filters.date_from = dateFrom.value || ''; rec.offset = 0; syncRecordsFilterUI(); loadRecords(true); });
+    if (dateTo) dateTo.addEventListener('change', function () { rec.filters.date_to = dateTo.value || ''; rec.offset = 0; syncRecordsFilterUI(); loadRecords(true); });
     const resetBtn = $('#btn-reset-filters', view);
     if (resetBtn) {
       resetBtn.addEventListener('click', function () {
-        rec.filters = { chat: '', reason: '', kind: '', date_from: '', date_to: '', q: '' };
+        rec.filters = { chat: '', target: '', reason: '', kind: '', date_from: '', date_to: '', q: '' };
         if (search) search.value = '';
         if (clearBtn) clearBtn.style.display = 'none';
         rec.offset = 0;
@@ -886,7 +1018,7 @@
           return;
         }
         if (e.target.closest('#records-empty-reset')) {
-          rec.filters = { chat: '', reason: '', kind: '', date_from: '', date_to: '', q: '' };
+          rec.filters = { chat: '', target: '', reason: '', kind: '', date_from: '', date_to: '', q: '' };
           if (search) search.value = '';
           rec.offset = 0;
           syncRecordsFilterUI();
@@ -914,6 +1046,8 @@
       return;
     }
     applyRecordsQueryFilters();
+    syncChatTabWithSelection();
+    validateRecordTarget();
     const rec = state.records;
     const f = rec.filters;
     view.innerHTML =
@@ -922,10 +1056,14 @@
       '<div class="filter-head"><div class="filter-title">' + icon('filter') + '筛选</div><button type="button" class="btn-text" id="btn-reset-filters">重置</button></div>' +
       '<div class="search-box">' + icon('search') + '<input id="records-search" type="search" placeholder="搜索消息、发送者、会话… (/)" value="' + esc(f.q || '') + '" autocomplete="off">' +
       '<button type="button" class="search-clear" id="btn-search-clear" style="display:' + (f.q ? 'flex' : 'none') + '">' + icon('close') + '</button></div>' +
-      '<div class="filter-group"><div class="filter-label">' + icon('chat') + '会话<span>' + (((state.chats && state.chats.chats) || []).length) + '</span></div><div class="chat-filter-list" id="chat-filter-list">' + chatFilterItemsHTML() + '</div></div>' +
+      '<div class="filter-group"><div class="filter-label">' + icon('user') + '锚点对象</div><div class="chip-wrap" id="target-filters">' + targetFilterChipsHTML() + '</div></div>' +
+      '<div class="filter-group"><div class="filter-label">' + icon('calendar') + '日期筛选</div><div class="preset-row" id="date-presets">' + datePresetHTML() + '</div>' +
+      '<div class="date-range"><input type="date" id="filter-date-from" value="' + esc(f.date_from || '') + '"><span>至</span><input type="date" id="filter-date-to" value="' + esc(f.date_to || '') + '"></div></div>' +
+      '<div class="filter-group"><div class="filter-label">' + icon('chat') + '会话<span>' + (((state.chats && state.chats.chats) || []).length) + '</span></div>' +
+      '<div class="segment-tabs chat-type-tabs" id="chat-type-tabs">' + chatTypeTabsHTML() + '</div>' +
+      '<div class="chat-filter-list" id="chat-filter-list">' + chatFilterItemsHTML() + '</div></div>' +
       '<div class="filter-group"><div class="filter-label">' + icon('sparkles') + '锚点类型</div><div class="chip-wrap" id="reason-filters">' + reasonFilterChipsHTML() + '</div></div>' +
       '<div class="filter-group"><div class="filter-label">' + icon('layers') + '消息类型</div><div class="chip-wrap" id="kind-filters">' + kindFilterChipsHTML() + '</div></div>' +
-      '<div class="filter-group"><div class="filter-label">' + icon('calendar') + '日期范围</div><div class="date-range"><input type="date" id="filter-date-from" value="' + esc(f.date_from || '') + '"><span>至</span><input type="date" id="filter-date-to" value="' + esc(f.date_to || '') + '"></div></div>' +
       '</aside>' +
       '<section class="records-main">' +
       '<div class="records-toolbar glass">' +
@@ -2325,14 +2463,16 @@
 
     const qTab = state.query && state.query.tab;
     let activeTab = (state.settings && state.settings.tab) || 'schedule';
-    if (qTab && ['schedule', 'rules', 'capture', 'system'].indexOf(qTab) >= 0) activeTab = qTab;
+    if (qTab && ['schedule', 'rules', 'others', 'capture', 'system', 'update'].indexOf(qTab) >= 0) activeTab = qTab;
     if (state.capture && state.capture.running) activeTab = 'capture';
     state.settings.tab = activeTab;
     const tabs = [
       { key: 'schedule', label: '自动抓取', icon: 'clock' },
-      { key: 'rules', label: '记录规则', icon: 'filter' },
+      { key: 'rules', label: '我的规则', icon: 'filter' },
+      { key: 'others', label: '其他人的锚点', icon: 'users' },
       { key: 'capture', label: '手动抓取', icon: 'zap' },
       { key: 'system', label: '账号与数据', icon: 'database' },
+      { key: 'update', label: '版本更新', icon: 'refresh' },
     ];
     function paneCls(key) { return 'settings-pane' + (key === activeTab ? ' active' : ''); }
 
@@ -2376,7 +2516,7 @@
 
       '<section class="' + paneCls('rules') + '" data-pane="rules">' +
       '<div class="card settings-card rules-card">' +
-      '<div class="card-head"><div><div class="card-title">' + icon('filter') + '记录规则与上下文</div><div class="card-sub">决定哪些消息作为锚点，以及每个锚点前后带入多少条上下文；修改后下次抓取生效</div></div>' +
+      '<div class="card-head"><div><div class="card-title">' + icon('filter') + '我的锚点规则与上下文</div><div class="card-sub">决定哪些消息作为锚点，以及每个锚点前后带入多少条上下文；修改后下次抓取生效</div></div>' +
       '<button type="button" class="btn btn-ghost btn-sm" id="btn-reopen-onboarding">' + icon('info') + '使用引导</button></div>' +
       '<div class="rules-grid">' +
       '<div class="rules-context-block">' +
@@ -2402,13 +2542,15 @@
       '<button type="button" class="btn btn-ghost" id="btn-save-rules-capture">' + icon('zap') + '<span>保存并重新抓取</span></button>' +
       '<span class="muted" id="rules-applied-hint">当前：锚点前后各 ' + cw + ' 条 · 下次抓取后生效</span>' +
       '</div></div>' +
+      '</section>' +
+
+      '<section class="' + paneCls('others') + '" data-pane="others">' +
       '<div class="card settings-card other-anchors-card">' +
       '<div class="card-head"><div><div class="card-title">' + icon('users') + '其他人的锚点 <span class="count-badge" id="other-anchors-count">' + otherAnchors.length + '</span></div><div class="card-sub">把 QQ 好友或群聊成员也设为锚点；每个人都可以单独编辑规则，保存后下次抓取生效</div></div>' +
       '<button type="button" class="btn btn-primary btn-sm" id="btn-add-other-anchor">' + icon('plus') + '<span>添加其他人</span></button></div>' +
       '<div id="other-anchors-list" class="oa-list">' + otherAnchorsListHTML(otherAnchors) + '</div>' +
       '</div>' +
       '</section>' +
-
       '<section class="' + paneCls('capture') + '" data-pane="capture">' +
       '<div class="card settings-card capture-card">' +
       '<div class="card-head"><div><div class="card-title">' + icon('zap') + '手动抓取 <span class="capture-pill idle" id="capture-status-pill"><i class="status-dot ok"></i><span>空闲</span></span></div><div class="card-sub">立即扫描 QQ 本地数据库，把新出现的锚点与上下文写入本地记录；重复运行不会重复入库</div></div></div>' +
@@ -2434,16 +2576,19 @@
       '<div class="info-row"><span class="info-key">' + icon('database') + '数据库大小</span><span class="info-val">' + fmtBytes(ov.db && ov.db.size_bytes) + '</span></div>' +
       '<div class="info-row"><span class="info-key">' + icon('layers') + '已记录消息</span><span class="info-val">' + fmtInt(t.messages || 0) + ' 条 · ' + fmtInt(t.segments || 0) + ' 片段</span></div>' +
       '<div class="info-row"><span class="info-key">' + icon('folder') + '数据目录</span><span class="info-val mono ellipsis" title="' + esc((ov.db && ov.db.path) || '') + '">' + esc((ov.db && ov.db.path) || '—') + '</span></div>' +
-      '<div class="info-row"><span class="info-key">' + icon('cpu') + '版本</span><span class="info-val">思绪锚点 v' + esc((ov.app && ov.app.version) || '1.3.1') + ' · Schema v' + esc((ov.app && ov.app.schema_version) || '1') + '</span></div>' +
+      '<div class="info-row"><span class="info-key">' + icon('cpu') + '版本</span><span class="info-val">思绪锚点 v' + esc((ov.app && ov.app.version) || '1.4.0') + ' · Schema v' + esc((ov.app && ov.app.schema_version) || '1') + '</span></div>' +
       '</div>' +
       '<div class="system-actions">' +
       '<button type="button" class="btn btn-ghost" id="btn-open-folder">' + icon('folder') + '打开数据文件夹</button>' +
       '<button type="button" class="btn btn-ghost" id="btn-open-logs">' + icon('file') + '查看系统日志</button>' +
       '<button type="button" class="btn btn-ghost danger-text" id="btn-stop-service">' + icon('power') + '停止本地服务</button>' +
       '</div></div>' +
+      '</section>' +
+
+      '<section class="' + paneCls('update') + '" data-pane="update">' +
       '<div class="card settings-card update-card">' +
       '<div class="card-head"><div><div class="card-title">' + icon('refresh') + '版本更新</div><div class="card-sub">从 GitHub Releases 检查新版本；下载后自动替换并重启</div></div>' +
-      '<span class="update-current-pill">当前 v' + esc((ov.app && ov.app.version) || '1.3.1') + '</span></div>' +
+      '<span class="update-current-pill">当前 v' + esc((ov.app && ov.app.version) || '1.4.0') + '</span></div>' +
       '<div class="update-panel">' +
       '<div class="update-panel-text"><b>自动检查更新已开启</b><span>启动时会静默检查一次；发现新版本会弹窗询问，由你决定是否更新。</span></div>' +
       '<button type="button" class="btn btn-primary" id="btn-check-update">' + icon('refresh') + '<span>检查更新</span></button>' +

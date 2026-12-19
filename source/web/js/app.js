@@ -302,7 +302,8 @@
     capturePollTimer: null,
     countdownTimer: null,
     records: {
-      filters: { chat: '', reason: '', kind: '', date_from: '', date_to: '', q: '' },
+      filters: { chat: '', target: '', reason: '', kind: '', date_from: '', date_to: '', q: '' },
+      chatTab: 'c2c',
       view: 'segments',
       compact: false,
       offset: 0,

@@ -1065,7 +1065,14 @@ body.modal-open { overflow: hidden; }
 .filter-label { display: flex; align-items: center; gap: 5px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
 .filter-label .icon { width: 13px; height: 13px; }
 .filter-label span { margin-left: auto; font-weight: 400; font-size: 10.5px; }
-.chat-filter-list { display: flex; flex-direction: column; gap: 1px; max-height: 172px; overflow-y: auto; padding-right: 2px; }
+.chat-filter-list { display: flex; flex-direction: column; gap: 1px; max-height: 190px; overflow-y: auto; padding-right: 2px; }
+.chat-type-tabs { margin-bottom: 0; }
+.chat-type-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: 4px; }
+.chat-type-tabs button .icon { width: 11px; height: 11px; }
+.chat-type-tabs button em { font-style: normal; font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.chat-type-tabs button.active em { color: var(--text-2); }
+.chat-empty-hint { padding: 8px 4px; font-size: 11px; color: var(--muted); }
+#target-filters .filter-chip span { max-width: 120px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat-group-label { display: flex; align-items: center; gap: 5px; padding: 6px 4px 2px; font-size: 10.5px; color: var(--muted); }
 .chat-group-label .icon { width: 11px; height: 11px; }
 .chat-group-label span { margin-left: auto; }
@@ -1439,8 +1446,8 @@ body.modal-open { overflow: hidden; }
 
 /* ---------------------------------------------------------------- settings */
 .settings-page { display: flex; flex-direction: column; gap: 12px; height: 100%; min-height: 0; }
-.settings-top { flex: none; display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 38px; }
-.settings-tabs { display: inline-flex; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.settings-top { flex: none; display: flex; align-items: flex-start; justify-content: space-between; gap: 8px 12px; min-height: 38px; flex-wrap: wrap; }
+.settings-tabs { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 3px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); max-width: 100%; }
 .settings-tab {
   display: inline-flex;
   align-items: center;

@@ -506,10 +506,123 @@ def _q_int(query: Dict[str, List[str]], key: str, default: int, lo: int, hi: int
     return max(lo, min(hi, n))
 
 
+SELF_ANCHOR_REASONS = (
+    "self_sent", "at_me", "reply_to_me", "qq_mentioned",
+    "text_mentioned", "keyword_mentioned", "at_all",
+)
+
+
+def _find_record_target(raw_target: str):
+    """Resolve the anchor-object filter. Returns (target_info, unknown)."""
+    key = _s(raw_target or "").strip()
+    if not key:
+        return None, False
+    catalog = _ai_target_catalog()
+    if key in ("me", "self") and catalog:
+        return catalog[0], False
+    for item in catalog[1:]:
+        if key in (item.get("key"), item.get("uin"), item.get("uid")):
+            return item, False
+    return None, True
+
+
+def _target_anchor_condition(
+    target: Optional[Dict[str, Any]], alias: str = "m", unknown: bool = False
+) -> Tuple[str, List[Any]]:
+    """SQL predicate selecting anchor messages belonging to a filter target."""
+    if unknown:
+        return "0 = 1", []
+    if target is None:
+        return "", []
+    if target.get("kind") == "me":
+        marks = ",".join("?" * len(SELF_ANCHOR_REASONS))
+        return (
+            f"{alias}.is_anchor = 1 AND EXISTS ("
+            f"SELECT 1 FROM message_anchors ta WHERE ta.msg_uid = {alias}.msg_uid "
+            f"AND ta.reason IN ({marks}))",
+            list(SELF_ANCHOR_REASONS),
+        )
+    rules = target.get("rules") or {}
+    uin = _s(target.get("uin") or "").strip()
+    uid = _s(target.get("uid") or "").strip()
+    names = _target_names(target)
+
+    def reason_part(reason: str, extra_sql: str = "", extra_params: Optional[List[Any]] = None):
+        if not extra_sql:
+            return (
+                f"EXISTS (SELECT 1 FROM message_anchors ta WHERE ta.msg_uid = {alias}.msg_uid AND ta.reason = ?)",
+                [reason],
+            )
+        return (
+            f"EXISTS (SELECT 1 FROM message_anchors ta WHERE ta.msg_uid = {alias}.msg_uid AND ta.reason = ?) "
+            f"AND ({extra_sql})",
+            [reason] + list(extra_params or []),
+        )
+
+    clauses: List[str] = []
+    params: List[Any] = []
+
+    def add(clause_pair) -> None:
+        sql, ps = clause_pair
+        clauses.append("(" + sql + ")")
+        params.extend(ps)
+
+    if rules.get("user_sent", True):
+        sender_parts: List[str] = []
+        sender_params: List[Any] = []
+        if uid:
+            sender_parts.append(f"{alias}.sender_uid = ?")
+            sender_params.append(uid)
+        if uin:
+            sender_parts.append(f"{alias}.sender_uin = ?")
+            sender_params.append(_i(uin, 0))
+        if sender_parts:
+            add(reason_part("other_sent", " OR ".join(sender_parts), sender_params))
+
+    if rules.get("at_user", True) and names:
+        text_parts: List[str] = []
+        text_params: List[Any] = []
+        for name in names:
+            text_parts.append(f"instr({alias}.text, ?) > 0")
+            text_params.append("@" + name)
+            text_parts.append(f"instr({alias}.text, ?) > 0")
+            text_params.append("@ " + name)
+        add(reason_part("other_at", " OR ".join(text_parts), text_params))
+
+    if rules.get("reply_to_user", True):
+        reply_parts: List[str] = []
+        reply_params: List[Any] = []
+        if uid:
+            reply_parts.append(f"{alias}.reply_to_uid = ?")
+            reply_params.append(uid)
+        if uin:
+            reply_parts.append(f"{alias}.reply_to_uin = ?")
+            reply_params.append(_i(uin, 0))
+        if reply_parts:
+            add(reason_part("other_reply", " OR ".join(reply_parts), reply_params))
+
+    if rules.get("qq_mentioned", True) and uin:
+        add(reason_part("other_qq", f"instr({alias}.text, ?) > 0", [uin]))
+
+    keywords = [k for k in (rules.get("keywords") or []) if _s(k).strip()]
+    if keywords:
+        kw_parts = [f"instr({alias}.text, ?) > 0" for _ in keywords]
+        kw_params = [_s(k).strip() for k in keywords]
+        add(reason_part("other_keyword", " OR ".join(kw_parts), kw_params))
+
+    if rules.get("include_at_all"):
+        add(reason_part("at_all", f"instr({alias}.text, ?) > 0", ["@全体成员"]))
+
+    if not clauses:
+        return "0 = 1", []
+    return f"{alias}.is_anchor = 1 AND (" + " OR ".join(clauses) + ")", params
+
+
 def api_segments(query: Dict[str, List[str]]) -> Dict[str, Any]:
     chat = _q(query, "chat")
     reason = _q(query, "reason")
     kind = _q(query, "kind")
+    target = _q(query, "target")
     date_from = _q(query, "date_from")
     date_to = _q(query, "date_to")
     q = _q(query, "q")
@@ -539,6 +652,17 @@ def api_segments(query: Dict[str, List[str]]) -> Dict[str, Any]:
             "WHERE smk.segment_id = s.segment_id AND mk.kind = ?)"
         )
         params.append(kind)
+    if target:
+        target_info, target_unknown = _find_record_target(target)
+        tcond, tparams = _target_anchor_condition(target_info, "mt", target_unknown)
+        if tcond:
+            # Keep the target subquery uncorrelated so SQLite can evaluate it
+            # once; a correlated EXISTS over 50k+ messages takes tens of seconds.
+            where.append(
+                "s.segment_id IN (SELECT smt.segment_id FROM segment_messages smt "
+                "JOIN messages mt ON mt.msg_uid = smt.msg_uid WHERE " + tcond + ")"
+            )
+            params.extend(tparams)
     if date_from:
         where.append(
             "EXISTS (SELECT 1 FROM segment_messages smd JOIN messages md ON md.msg_uid = smd.msg_uid "
@@ -582,6 +706,7 @@ def api_segments(query: Dict[str, List[str]]) -> Dict[str, Any]:
                 "chat": chat,
                 "reason": reason,
                 "kind": kind,
+                "target": target,
                 "date_from": date_from,
                 "date_to": date_to,
                 "q": q,
@@ -608,6 +733,7 @@ def api_messages(query: Dict[str, List[str]]) -> Dict[str, Any]:
     chat = _q(query, "chat")
     reason = _q(query, "reason")
     kind = _q(query, "kind")
+    target = _q(query, "target")
     date_from = _q(query, "date_from")
     date_to = _q(query, "date_to")
     q = _q(query, "q")
@@ -634,6 +760,12 @@ def api_messages(query: Dict[str, List[str]]) -> Dict[str, Any]:
     if kind:
         where.append("m.kind = ?")
         params.append(kind)
+    if target:
+        target_info, target_unknown = _find_record_target(target)
+        tcond, tparams = _target_anchor_condition(target_info, "m", target_unknown)
+        if tcond:
+            where.append("(" + tcond + ")")
+            params.extend(tparams)
     if date_from:
         where.append("m.day >= ?")
         params.append(date_from)
@@ -1654,6 +1786,7 @@ def _ai_target_catalog(cfg_data: Optional[Dict[str, Any]] = None) -> List[Dict[s
                 "remark": _s(anchor.get("remark") or ""),
                 "nick": _s(anchor.get("nick") or ""),
                 "keywords": list(((anchor.get("rules") or {}).get("keywords") or [])),
+                "rules": dict(anchor.get("rules") or {}),
             }
         )
     return targets
