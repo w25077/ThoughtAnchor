@@ -49,8 +49,9 @@ jobs:
           $tag = "${{ github.ref_name }}"
           if ("${{ github.event.inputs.tag }}" -ne "") { $tag = "${{ github.event.inputs.tag }}" }
           if (-not $tag.StartsWith("v")) { throw "release tag must start with v" }
-          $existing = gh release view $tag --json url 2>$null
-          if ($LASTEXITCODE -eq 0) {
+          $releaseTags = @(gh release list --limit 500 --json tagName --jq '.[].tagName')
+          if ($LASTEXITCODE -ne 0) { throw "gh release list failed" }
+          if ($releaseTags -contains $tag) {
             Write-Host "Release $tag already exists; updating notes and uploading assets."
             gh release edit $tag --title "ThoughtAnchor $tag" --notes-file release-notes.md
             if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
