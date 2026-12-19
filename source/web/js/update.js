@@ -136,7 +136,7 @@
           '<div class="update-restarting">' +
             '<span class="spinner"></span>' +
             '<b>正在完成更新</b>' +
-            '<span>程序会自动替换并重启，新窗口马上出现。这个旧窗口随后可以关闭。</span>' +
+            '<span>程序会自动替换并重启，新窗口马上出现。如果这个旧窗口没有关闭，它会自动刷新到新版本。</span>' +
           '</div>';
       }
       setTimeout(function () { try { window.close(); } catch (e) {} }, 1800);

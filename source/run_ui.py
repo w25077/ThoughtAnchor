@@ -4,6 +4,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import shutil
 import signal
 import socket
@@ -86,6 +87,8 @@ def _remove_pid() -> None:
 def _port_free(port: int) -> bool:
     s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     try:
+        # Deliberately no SO_REUSEADDR here: on Windows that can report a port
+        # as reusable while another QQ/ThoughtAnchor server is still bound to it.
         s.bind(("127.0.0.1", int(port)))
         return True
     except OSError:
@@ -107,6 +110,91 @@ def _find_edge():
         if c and Path(c).exists():
             return c
     return None
+
+
+def _version_tuple(value: str) -> tuple:
+    return tuple(int(x) for x in re.findall(r"\d+", str(value or "")))
+
+
+def _version_is_newer(current: str, remote: str) -> bool:
+    """True when the locally launched version should replace a running older server."""
+    cur = _version_tuple(current)
+    rem = _version_tuple(remote)
+    if not cur:
+        return False
+    # If an older build has no version in /api/health, treat the local build as newer.
+    if not rem:
+        return True
+    n = max(len(cur), len(rem))
+    return cur + (0,) * (n - len(cur)) > rem + (0,) * (n - len(rem))
+
+
+def _health_info(port: int, timeout: float = 0.6):
+    try:
+        with urllib.request.urlopen(f"http://127.0.0.1:{int(port)}/api/health", timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", "replace"))
+        if isinstance(data, dict) and data.get("app") == "ThoughtAnchorUI":
+            return data
+    except Exception:
+        pass
+    return None
+
+
+def _wait_server_gone(port: int, timeout: float = 8.0) -> bool:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if not _health_info(port, timeout=0.35) and _port_free(port):
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def _terminate_pid(pid: int) -> None:
+    if not pid or pid == os.getpid():
+        return
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except Exception:
+        pass
+    if os.name == "nt":
+        try:
+            subprocess.run(
+                ["taskkill", "/PID", str(pid), "/T", "/F"],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                creationflags=int(getattr(subprocess, "CREATE_NO_WINDOW", 0) or 0),
+                timeout=5,
+            )
+        except Exception:
+            pass
+
+
+def _stop_old_version_server(port: int, info: dict, logger: logging.Logger) -> bool:
+    old_version = str(info.get("version") or "未知")
+    old_pid = int(info.get("pid") or 0)
+    logger.info(
+        "检测到旧版本前端服务 v%s (pid=%s, port=%s)，自动停止并切换到 v%s",
+        old_version, old_pid, port, __version__,
+    )
+    _say(f"检测到旧版本 v{old_version} 正在运行，正在自动停止并启动 v{__version__}…")
+    try:
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{int(port)}/api/shutdown",
+            data=b"{}",
+            method="POST",
+            headers={"Content-Type": "application/json"},
+        )
+        urllib.request.urlopen(req, timeout=2).read()
+    except Exception:
+        pass
+    if _wait_server_gone(port, 8.0):
+        return True
+    logger.warning("旧版本服务未在 8 秒内退出，尝试结束进程 pid=%s", old_pid)
+    _terminate_pid(old_pid)
+    ok = _wait_server_gone(port, 4.0)
+    if not ok:
+        logger.warning("旧版本服务仍占用端口 %s，无法自动停止", port)
+    return ok
 
 
 def open_browser(url: str, mode: str = "auto") -> None:
@@ -206,13 +294,25 @@ def main(argv=None) -> int:
 
     existing_port = None
     chosen_port = None
-    for p in range(args.port, args.port + 20):
-        if webapi.is_our_server(p):
-            existing_port = p
-            break
+    stopped_ports = []
+    ports = list(range(args.port, args.port + 20))
+    # If an older version of the app is still serving a port (for example after
+    # replacing the exe manually), stop it first instead of attaching to it.
+    for p in ports:
+        # Avoid an HTTP probe on every empty port: on Windows a closed loopback
+        # port can wait for the full urllib timeout, making startup feel stuck.
         if _port_free(p):
-            chosen_port = p
-            break
+            continue
+        info = _health_info(p)
+        if not info:
+            continue
+        remote_version = str(info.get("version") or "")
+        if _version_is_newer(__version__, remote_version):
+            _stop_old_version_server(p, info, logger)
+            stopped_ports.append(p)
+            continue
+        existing_port = p
+        break
 
     if existing_port:
         url = f"http://127.0.0.1:{existing_port}/"
@@ -222,15 +322,28 @@ def main(argv=None) -> int:
             open_browser(url, args.browser)
         return 0
 
-    if not chosen_port:
-        _say("找不到可用端口，无法启动前端服务。")
-        return 1
+    candidate_ports = []
+    for p in stopped_ports + ports:
+        if p not in candidate_ports:
+            candidate_ports.append(p)
 
-    try:
-        server = webapi.create_server("127.0.0.1", chosen_port)
-    except Exception as exc:
-        logger.exception("启动前端服务失败")
-        _say(f"启动前端服务失败: {exc}")
+    server = None
+    last_start_error = None
+    for p in candidate_ports:
+        # Ports we just stopped are tried with a real bind too, because they may
+        # be briefly in TIME_WAIT while the HTTP server's socket is closing.
+        if p not in stopped_ports and not _port_free(p):
+            continue
+        try:
+            server = webapi.create_server("127.0.0.1", p)
+            chosen_port = p
+            break
+        except Exception as exc:
+            last_start_error = exc
+            logger.warning("在端口 %s 启动前端服务失败，尝试下一个端口: %s", p, exc)
+    if server is None:
+        logger.error("启动前端服务失败: %s", last_start_error)
+        _say(f"启动前端服务失败: {last_start_error}")
         return 1
 
     _write_pid(chosen_port)

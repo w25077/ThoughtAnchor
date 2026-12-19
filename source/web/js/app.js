@@ -544,6 +544,7 @@
     if (QQR.views && QQR.views.initFromState) QQR.views.initFromState();
     handleRoute();
     window.addEventListener('hashchange', handleRoute);
+    installServerWatch();
     registerServiceHooks();
     const startUpdates = function () {
       if (QQR.update && typeof QQR.update.startup === 'function') QQR.update.startup();
@@ -564,6 +565,35 @@
   }
 
   function registerServiceHooks() {}
+
+  let serverWatchTimer = null;
+  let serverWatchBaseline = null;
+
+  async function installServerWatch() {
+    if (serverWatchTimer) return;
+    try {
+      const health = await api.get('/api/health');
+      if (!health || health.app !== 'ThoughtAnchorUI') return;
+      serverWatchBaseline = { version: String(health.version || ''), pid: health.pid || 0 };
+    } catch (e) {
+      return;
+    }
+    serverWatchTimer = setInterval(async function () {
+      try {
+        const health = await api.get('/api/health');
+        if (!health || health.app !== 'ThoughtAnchorUI' || !serverWatchBaseline) return;
+        const versionChanged = String(health.version || '') !== serverWatchBaseline.version;
+        const pidChanged = !!(health.pid && serverWatchBaseline.pid && health.pid !== serverWatchBaseline.pid);
+        if (versionChanged || pidChanged) {
+          clearInterval(serverWatchTimer);
+          serverWatchTimer = null;
+          window.location.reload();
+        }
+      } catch (e) {
+        // The local server is likely restarting; keep polling until it returns.
+      }
+    }, 3000);
+  }
 
   // ---------------- shared context-window control ----------------
   function contextControlHTML(value, id) {
