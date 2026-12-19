@@ -975,6 +975,39 @@
     return '整体记录';
   }
 
+  function aiTargetList() {
+    const out = [];
+    const appCfg = (state.appSettings && state.appSettings.config) || {};
+    const cfgTargets = (state.aiConfig && Array.isArray(state.aiConfig.targets)) ? state.aiConfig.targets : [];
+    const selfCfg = cfgTargets.find(function (t) { return t.kind === 'me'; }) || {};
+    const selfUin = appCfg.account_uin || selfCfg.uin || ((state.overview && state.overview.account && state.overview.account.uin) || '');
+    out.push({ key: 'me', kind: 'me', name: '我', uin: String(selfUin || ''), uid: '', label: '我（自己）' });
+    let others = Array.isArray(appCfg.other_anchors) ? appCfg.other_anchors : [];
+    if (!others.length) others = cfgTargets.filter(function (t) { return t.kind === 'other'; });
+    others.forEach(function (a) {
+      const key = a.key || (a.uin ? ('u:' + a.uin) : (a.uid ? ('d:' + a.uid) : ''));
+      if (!key) return;
+      const name = a.name || a.remark || a.nick || a.uin || a.uid || '未命名';
+      out.push({
+        key: key,
+        kind: 'other',
+        name: name,
+        uin: String(a.uin || ''),
+        uid: a.uid || '',
+        label: name + (a.uin ? ' · QQ ' + a.uin : ''),
+      });
+    });
+    return out;
+  }
+
+  function aiCurrentTarget() {
+    const list = aiTargetList();
+    const wanted = state.ai.target || 'me';
+    const found = list.find(function (t) { return t.key === wanted; }) || list[0];
+    state.ai.target = found.key;
+    return found;
+  }
+
   function renderAI(view) {
     const ai = state.ai;
     const ov = state.overview || {};
@@ -996,6 +1029,12 @@
     Object.keys(AI_PRESETS).forEach(function (k) {
       if (k !== 'custom' && AI_PRESETS[k].base === baseUrl) activePreset = k;
     });
+    const targets = aiTargetList();
+    const currentTarget = targets.find(function (t) { return t.key === (ai.target || 'me'); }) || targets[0];
+    ai.target = currentTarget.key;
+    const targetOptionsHTML = targets.map(function (t) {
+      return '<option value="' + esc(t.key) + '"' + (t.key === currentTarget.key ? ' selected' : '') + '>' + esc(t.label) + '</option>';
+    }).join('');
 
     view.innerHTML =
       '<div class="ai-page">' +
@@ -1024,6 +1063,14 @@
       '<button type="button" class="btn btn-ghost danger-text" id="btn-ai-clear">清除密钥</button></div></div>' +
       '<div id="ai-test-result" class="inline-result"></div>' +
       '<div class="privacy-note">' + icon('shield') + '<span>API Key 会保存在本机 <code>data/state/ai_config.json</code>；聊天记录只会发送给你填写的 AI 接口。</span></div>' +
+      '</div>' +
+
+      '<div class="panel-section">' +
+      '<div class="section-title">' + icon('users') + '分析对象</div>' +
+      '<div class="input-wrap">' + icon('users') + '<select id="ai-target" title="选择要分析的人">' + targetOptionsHTML + '</select></div>' +
+      '<p class="ai-target-hint">' + (targets.length > 1
+        ? '可分析「我」，也可以分析已添加的其他锚点。分析其他人时会使用 TA 的发言、被 @/回复/提到或关键词命中的消息及上下文。'
+        : '目前只有「我」。在「设置与抓取 → 记录规则 → 其他人的锚点」添加好友后，这里就能选择 TA。') + '</p>' +
       '</div>' +
 
       '<div class="panel-section">' +
@@ -1110,11 +1157,12 @@
 
   function buildScopePayload(validate) {
     const ai = state.ai;
+    const targetKey = aiCurrentTarget().key;
     if (ai.scopeType === 'day') {
       const input = $('#ai-date');
       const d = (input && input.value) || ai.date || '';
       if (!d) { if (validate) toast('请选择评价日期', 'warn'); return null; }
-      return { scope_type: 'day', date: d };
+      return { target: targetKey, scope_type: 'day', date: d };
     }
     if (ai.scopeType === 'range') {
       const fi = $('#ai-date-from');
@@ -1122,9 +1170,9 @@
       const df = (fi && fi.value) || ai.date_from || '';
       const dt = (ti && ti.value) || ai.date_to || '';
       if (!df || !dt) { if (validate) toast('请选择开始和结束日期', 'warn'); return null; }
-      return { scope_type: 'range', date_from: df, date_to: dt };
+      return { target: targetKey, scope_type: 'range', date_from: df, date_to: dt };
     }
-    return { scope_type: 'all' };
+    return { target: targetKey, scope_type: 'all' };
   }
 
   function renderAIPreview() {
@@ -1146,12 +1194,18 @@
       else advice = '内容在单次预算内，将完整纳入本次分析。';
     }
     if (!p.message_count) {
-      el.innerHTML = '<div class="preview-empty">' + icon('alert') + '<span>这个范围内暂无记录，请换一个日期或范围。</span></div>';
+      const who = p.target_kind === 'other' ? ('「' + (p.target_name || 'TA') + '」') : '';
+      el.innerHTML = '<div class="preview-empty">' + icon('alert') + '<span>这个范围内没有' + esc(who) + '相关记录，请换一个日期或范围。</span></div>';
       return;
     }
+    const isOther = p.target_kind === 'other';
+    const targetCount = Number(p.target_messages != null ? p.target_messages : p.my_messages || 0);
+    const countText = isOther
+      ? (fmtInt(p.message_count) + ' 条相关记录 · 分析对象 ' + fmtInt(targetCount) + ' 条')
+      : (fmtInt(p.message_count) + ' 条记录 · 我的 ' + fmtInt(p.my_messages) + ' 条');
     el.innerHTML =
       '<div class="preview-head"><span class="preview-scope">' + esc(p.scope_label || '') + '</span>' +
-      '<span class="preview-count">' + fmtInt(p.message_count) + ' 条记录 · 我的 ' + fmtInt(p.my_messages) + ' 条</span></div>' +
+      '<span class="preview-count">' + countText + '</span></div>' +
       '<div class="preview-grid">' +
       '<div><b>' + fmtInt(p.chats) + '</b><span>会话</span></div>' +
       '<div><b>' + fmtInt(p.days) + '</b><span>天</span></div>' +
@@ -1164,10 +1218,10 @@
     clearTimeout(aiPreviewTimer);
     const el = $('#ai-scope-preview');
     if (el) el.innerHTML = '<div class="preview-loading"><span class="spinner sm"></span><span>正在统计范围…</span></div>';
+    const seq = (state.ai._previewSeq = (state.ai._previewSeq || 0) + 1);
     aiPreviewTimer = setTimeout(async function () {
       const payload = buildScopePayload(false);
       if (!payload) return;
-      const seq = (state.ai._previewSeq = (state.ai._previewSeq || 0) + 1);
       try {
         const p = await api.post('/api/ai/preview', payload);
         if (seq !== state.ai._previewSeq) return;
@@ -1185,6 +1239,8 @@
     const ai = state.ai;
     const gen = $('#btn-ai-generate');
     const stop = $('#btn-ai-stop');
+    const targetSel = $('#ai-target');
+    if (targetSel) targetSel.disabled = !!ai.streaming;
     if (gen) {
       gen.disabled = !!ai.streaming;
       gen.innerHTML = ai.streaming
@@ -1281,11 +1337,12 @@
     return keys.slice(0, 8);
   }
 
-  function renderInsightLists(parsed) {
+  function renderInsightLists(parsed, targetKind) {
+    const isOther = targetKind === 'other';
     const cols = [
       { key: 'highlights', title: '具体亮点', icon: 'star', cls: 'good' },
       { key: 'concerns', title: '可以留意', icon: 'alert', cls: 'warn' },
-      { key: 'suggestions', title: '给你的建议', icon: 'wand', cls: 'info' },
+      { key: 'suggestions', title: isOther ? '相处建议' : '给你的建议', icon: 'wand', cls: 'info' },
     ].filter(function (c) { return Array.isArray(parsed[c.key]) && parsed[c.key].length > 0; });
     if (!cols.length) return '';
     return '<div class="insight-grid">' + cols.map(function (c) {
@@ -1299,14 +1356,17 @@
     const scores = (parsed.scores && typeof parsed.scores === 'object') ? parsed.scores : {};
     const scoreKeys = aiScoreKeys(scores);
     const tags = Array.isArray(parsed.tags) ? parsed.tags : [];
-    const headline = parsed.headline || 'AI 个人画像';
+    const targetKind = report.target_kind || 'me';
+    const isOther = targetKind === 'other';
+    const targetName = report.target_name || '我';
+    const headline = parsed.headline || (isOther ? 'AI 画像分析' : 'AI 个人画像');
     const scopeLabel = report.scope_label || (report.stats && report.stats.scope_label) || '';
     const bodyHtml = md.renderMarkdown(report.markdown || '');
     return (
       '<div class="report-shell">' +
       '<div class="report-head">' +
       '<div class="report-head-main">' +
-      '<div class="report-eyebrow">' + icon('sparkles') + esc(scopeLabel || '本地记录') + (report.partial ? ' <span class="partial-badge">部分内容</span>' : '') + '</div>' +
+      '<div class="report-eyebrow">' + icon('sparkles') + 'AI 画像 <span class="dot-sep">·</span> 分析对象：' + esc(targetName) + ' <span class="dot-sep">·</span> ' + esc(scopeLabel || '本地记录') + (report.partial ? ' <span class="partial-badge">部分内容</span>' : '') + '</div>' +
       '<h2 class="report-headline">' + esc(headline) + '</h2>' +
       (tags.length ? '<div class="report-tags">' + tags.map(function (t) { return '<span class="tag-chip">' + esc(String(t)) + '</span>'; }).join('') + '</div>' : '') +
       '</div>' +
@@ -1329,7 +1389,7 @@
         }).join('') +
         '</div></div>' : '') +
 
-      renderInsightLists(parsed) +
+      renderInsightLists(parsed, targetKind) +
 
       '<div class="report-body markdown-body">' + bodyHtml + '</div>' +
 
@@ -1354,15 +1414,19 @@
     if (dlBtn) {
       dlBtn.addEventListener('click', function () {
         const parsed = report.parsed || {};
-        const title = parsed.headline || 'AI 个人画像';
+        const isOther = (report.target_kind || 'me') === 'other';
+        const targetName = report.target_name || '我';
+        const title = parsed.headline || (isOther ? 'AI 画像分析' : 'AI 个人画像');
         const body = md.stripJsonBlock(report.markdown || '');
-        const content = '# ' + title + '\n\n- 范围：' + (report.scope_label || '') + '\n- 模型：' + (report.model || '') + '\n- 生成时间：' + (report.created_at || '') + '\n\n' + body + '\n';
+        const content = '# ' + title + '\n\n- 分析对象：' + targetName + '\n- 范围：' + (report.scope_label || '') + '\n- 模型：' + (report.model || '') + '\n- 生成时间：' + (report.created_at || '') + '\n\n' + body + '\n';
         const stamp = (report.created_at || new Date().toISOString()).replace(/[-:T]/g, '').slice(0, 12);
-        downloadText('思绪锚点_AI评价_' + stamp + '.md', content, 'text/markdown');
+        const safeTarget = isOther ? String(targetName).replace(/[\\/:*?"<>|]/g, '_').slice(0, 20) : '';
+        const baseName = safeTarget ? ('思绪锚点_AI画像_' + safeTarget) : '思绪锚点_AI评价';
+        downloadText(baseName + '_' + stamp + '.md', content, 'text/markdown');
       });
     }
     const regenBtn = root.querySelector('[data-report-regen]');
-    if (regenBtn) regenBtn.addEventListener('click', function () { startAIEvaluation(); });
+    if (regenBtn) regenBtn.addEventListener('click', function () { startAIEvaluation(report.target_key || state.ai.target); });
     const delBtn = root.querySelector('[data-report-delete]');
     if (delBtn) {
       delBtn.addEventListener('click', function () {
@@ -1420,12 +1484,16 @@
       }
       return;
     }
+    const currentTarget = aiCurrentTarget();
+    const isOtherTarget = currentTarget.kind === 'other';
     container.innerHTML =
       '<div class="ai-empty">' +
       '<div class="ai-empty-icon">' + icon('sparkles') + '</div>' +
-      '<h3>准备生成你的 AI 画像</h3>' +
-      '<p>填写 API Key、选择范围与模式，然后点击左侧「开始生成 AI 评价」。</p>' +
-      '<div class="ai-empty-steps"><div><em>1</em><span>填写 API Key</span></div><div><em>2</em><span>选择当天 / 时间段 / 整体</span></div><div><em>3</em><span>查看结构化评价与建议</span></div></div>' +
+      '<h3>' + (isOtherTarget ? '准备生成「' + esc(currentTarget.name) + '」的 AI 画像' : '准备生成你的 AI 画像') + '</h3>' +
+      '<p>' + (isOtherTarget
+        ? '选择范围与模式，然后点击左侧「开始生成 AI 评价」。会用 TA 的发言、被 @/回复/提到或关键词命中的消息及相关上下文来分析。'
+        : '填写 API Key、选择范围与模式，然后点击左侧「开始生成 AI 评价」。') + '</p>' +
+      '<div class="ai-empty-steps"><div><em>1</em><span>填写 API Key</span></div><div><em>2</em><span>选择分析对象与范围</span></div><div><em>3</em><span>查看结构化评价与建议</span></div></div>' +
       '<div class="ai-empty-note">' + icon('lock') + '评价与评分保存在本地数据库，可随时回看；API Key 只保存在这台电脑上。</div>' +
       '</div>';
   }
@@ -1435,11 +1503,20 @@
     if (!container) return;
     const ai = state.ai;
     const stats = ai.stats || {};
+    const target = ai.streamTarget || aiCurrentTarget();
+    const isOtherTarget = target.kind === 'other';
+    const targetName = target.name || '我';
+    const eyebrow = isOtherTarget
+      ? ('AI 正在分析「' + esc(targetName) + '」')
+      : 'AI 正在为你画像';
+    const headline = isOtherTarget
+      ? ('正在阅读「' + esc(targetName) + '」的聊天记录')
+      : '正在阅读你的思考轨迹';
     container.innerHTML =
       '<div class="report-shell streaming">' +
       '<div class="report-head">' +
-      '<div class="report-head-main"><div class="report-eyebrow">' + icon('sparkles') + 'AI 正在为你画像 <span class="dot-sep">·</span> <span id="ai-stream-scope">' + esc(ai.scopeLabel || '准备中') + '</span></div>' +
-      '<h2 class="report-headline streaming-title">正在阅读你的思考轨迹<span class="typing-dots inline"><i></i><i></i><i></i></span></h2></div>' +
+      '<div class="report-head-main"><div class="report-eyebrow">' + icon('sparkles') + eyebrow + ' <span class="dot-sep">·</span> <span id="ai-stream-scope">' + esc(ai.scopeLabel || '准备中') + '</span></div>' +
+      '<h2 class="report-headline streaming-title">' + headline + '<span class="typing-dots inline"><i></i><i></i><i></i></span></h2></div>' +
       '<div class="report-head-side">' + (ai.stats && ai.stats.total ? '<span class="meta-chip">' + icon('layers') + fmtInt(ai.stats.total) + ' 条记录</span>' : '') +
       '<span class="meta-chip">' + icon('cpu') + esc((state.aiConfig ? state.aiConfig.model : '') || 'AI') + '</span></div></div>' +
       '<div class="progress-card">' +
@@ -1504,6 +1581,11 @@
     if (ev.type === 'start') {
       ai.stats = ev.stats || null;
       ai.scopeLabel = ev.scope_label || '';
+      ai.streamTarget = {
+        key: ev.target_key || ai.target || 'me',
+        kind: ev.target_kind || 'me',
+        name: ev.target_name || '我',
+      };
       ai.progress = { stage: 'starting', message: '正在收集并整理记录…', current: 0, total: 1 };
       ai.fullText = '';
       ai.parsed = null;
@@ -1520,12 +1602,16 @@
       ai.streaming = false;
       ai.controller = null;
       ai.parsed = ev.parsed || md.extractJsonBlock(ai.fullText || '');
+      const finishedTarget = ai.streamTarget || aiCurrentTarget();
       ai.currentReport = {
         id: ev.evaluation_id || null,
         parsed: ai.parsed,
         markdown: ai.fullText || '',
         stats: ev.stats || ai.stats || {},
         scope_label: ev.scope_label || ai.scopeLabel || '',
+        target_key: ev.target_key || finishedTarget.key || 'me',
+        target_kind: ev.target_kind || finishedTarget.kind || 'me',
+        target_name: ev.target_name || finishedTarget.name || '我',
         model: ev.model || (state.aiConfig ? state.aiConfig.model : '') || '',
         mode: ev.mode || ai.mode,
         focus: ev.focus || ai.focus,
@@ -1550,9 +1636,17 @@
     }
   }
 
-  async function startAIEvaluation() {
+  async function startAIEvaluation(targetKeyOverride) {
     const ai = state.ai;
     if (ai.streaming) return;
+    const targets = aiTargetList();
+    const wantedTarget = (typeof targetKeyOverride === 'string' && targetKeyOverride)
+      ? targetKeyOverride : (ai.target || 'me');
+    const runTarget = targets.find(function (t) { return t.key === wantedTarget; });
+    if (!runTarget) {
+      toast('该分析对象已不在「其他人的锚点」中，请先选择其他对象或重新添加', 'warn', 5000);
+      return;
+    }
     const base = $('#ai-base-url');
     const model = $('#ai-model');
     const keyInput = $('#ai-key');
@@ -1584,7 +1678,16 @@
       toast(e.message || '保存 AI 配置失败', 'error');
       return;
     }
+    const targetChanged = (ai.target || 'me') !== runTarget.key;
+    ai.target = runTarget.key;
+    const targetSel = $('#ai-target');
+    if (targetSel) targetSel.value = runTarget.key;
+    if (targetChanged) {
+      ai.preview = null;
+      updateAIPreview();
+    }
     ai.streaming = true;
+    ai.streamTarget = runTarget;
     ai.reportError = null;
     ai.fullText = '';
     ai.parsed = null;
@@ -1595,7 +1698,7 @@
     ai.controller = new AbortController();
     updateAIButtons();
     renderAIStreamShell();
-    const request = Object.assign({}, scope, { mode: ai.mode, focus: ai.focus });
+    const request = Object.assign({}, scope, { mode: ai.mode, focus: ai.focus, target: runTarget.key });
     try {
       await api.evaluateStream(request, { onEvent: handleAIEvent }, ai.controller.signal);
     } catch (e) {
@@ -1604,12 +1707,16 @@
         ai.controller = null;
         updateAIButtons();
         if ((ai.fullText || '').trim()) {
+          const abortTarget = ai.streamTarget || runTarget;
           ai.currentReport = {
             id: null,
             parsed: md.extractJsonBlock(ai.fullText) || null,
             markdown: ai.fullText,
             stats: ai.stats || {},
             scope_label: ai.scopeLabel || '',
+            target_key: abortTarget.key || 'me',
+            target_kind: abortTarget.kind || 'me',
+            target_name: abortTarget.name || '我',
             model: (state.aiConfig ? state.aiConfig.model : '') || '',
             mode: ai.mode,
             focus: ai.focus,
@@ -1651,10 +1758,14 @@
     el.innerHTML = items.map(function (item) {
       const active = state.ai.currentReport && state.ai.currentReport.id && state.ai.currentReport.id === item.id;
       const title = item.headline || 'AI 评价';
+      const isOther = (item.target_kind || 'me') === 'other';
+      const targetName = item.target_name || '我';
       return (
         '<div class="history-item ' + (active ? 'active ' : '') + '" data-eval-id="' + item.id + '" role="button" tabindex="0">' +
         '<div class="history-main">' +
-        '<div class="history-scope">' + icon('calendar') + esc(aiEvalScopeLabel(item)) + '<span class="history-mode">' + esc(aiModeLabel(item.mode)) + '</span></div>' +
+        '<div class="history-scope">' +
+        '<span class="history-target' + (isOther ? ' other' : '') + '" title="分析对象">' + esc(targetName) + '</span>' +
+        icon('calendar') + esc(aiEvalScopeLabel(item)) + '<span class="history-mode">' + esc(aiModeLabel(item.mode)) + '</span></div>' +
         '<div class="history-headline">' + esc(title) + '</div>' +
         '<div class="history-meta"><span>' + esc(fmtShort(item.created_at)) + '</span>' +
         (item.model ? '<span>' + esc(item.model) + '</span>' : '') +
@@ -1691,6 +1802,9 @@
         markdown: ev.response_markdown || '',
         stats: ev.stats || {},
         scope_label: aiEvalScopeLabel(ev),
+        target_key: ev.target_key || 'me',
+        target_kind: ev.target_kind || 'me',
+        target_name: ev.target_name || '我',
         model: ev.model,
         mode: ev.mode,
         focus: ev.focus,
@@ -1702,6 +1816,13 @@
       };
       state.ai.reportError = null;
       state.ai.streaming = false;
+      const keepTarget = aiTargetList().find(function (t) { return t.key === (ev.target_key || 'me'); });
+      if (keepTarget) {
+        state.ai.target = keepTarget.key;
+        const sel = $('#ai-target');
+        if (sel) sel.value = keepTarget.key;
+        updateAIPreview();
+      }
       renderAIReportArea();
       renderAIHistoryList();
       if (window.innerWidth < 980) {
@@ -1770,6 +1891,22 @@
     if (testBtn) testBtn.addEventListener('click', testAIConnection);
     const clearBtn = $('#btn-ai-clear', view);
     if (clearBtn) clearBtn.addEventListener('click', clearAIKey);
+
+    const targetSel = $('#ai-target', view);
+    if (targetSel) {
+      targetSel.addEventListener('change', function () {
+        ai.target = targetSel.value;
+        ai.preview = null;
+        if (ai.currentReport && (ai.currentReport.target_key || 'me') !== ai.target) {
+          ai.currentReport = null;
+          ai.reportError = null;
+          renderAIReportArea();
+        } else if (!ai.currentReport) {
+          renderAIReportArea();
+        }
+        updateAIPreview();
+      });
+    }
 
     const scopeTabs = $('#ai-scope-tabs', view);
     if (scopeTabs) {
@@ -2297,7 +2434,7 @@
       '<div class="info-row"><span class="info-key">' + icon('database') + '数据库大小</span><span class="info-val">' + fmtBytes(ov.db && ov.db.size_bytes) + '</span></div>' +
       '<div class="info-row"><span class="info-key">' + icon('layers') + '已记录消息</span><span class="info-val">' + fmtInt(t.messages || 0) + ' 条 · ' + fmtInt(t.segments || 0) + ' 片段</span></div>' +
       '<div class="info-row"><span class="info-key">' + icon('folder') + '数据目录</span><span class="info-val mono ellipsis" title="' + esc((ov.db && ov.db.path) || '') + '">' + esc((ov.db && ov.db.path) || '—') + '</span></div>' +
-      '<div class="info-row"><span class="info-key">' + icon('cpu') + '版本</span><span class="info-val">思绪锚点 v' + esc((ov.app && ov.app.version) || '1.2.1') + ' · Schema v' + esc((ov.app && ov.app.schema_version) || '1') + '</span></div>' +
+      '<div class="info-row"><span class="info-key">' + icon('cpu') + '版本</span><span class="info-val">思绪锚点 v' + esc((ov.app && ov.app.version) || '1.3.0') + ' · Schema v' + esc((ov.app && ov.app.schema_version) || '1') + '</span></div>' +
       '</div>' +
       '<div class="system-actions">' +
       '<button type="button" class="btn btn-ghost" id="btn-open-folder">' + icon('folder') + '打开数据文件夹</button>' +
@@ -2306,7 +2443,7 @@
       '</div></div>' +
       '<div class="card settings-card update-card">' +
       '<div class="card-head"><div><div class="card-title">' + icon('refresh') + '版本更新</div><div class="card-sub">从 GitHub Releases 检查新版本；下载后自动替换并重启</div></div>' +
-      '<span class="update-current-pill">当前 v' + esc((ov.app && ov.app.version) || '1.2.1') + '</span></div>' +
+      '<span class="update-current-pill">当前 v' + esc((ov.app && ov.app.version) || '1.3.0') + '</span></div>' +
       '<div class="update-panel">' +
       '<div class="update-panel-text"><b>自动检查更新已开启</b><span>启动时会静默检查一次；发现新版本会弹窗询问，由你决定是否更新。</span></div>' +
       '<button type="button" class="btn btn-primary" id="btn-check-update">' + icon('refresh') + '<span>检查更新</span></button>' +

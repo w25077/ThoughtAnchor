@@ -1261,6 +1261,9 @@ body.modal-open { overflow: hidden; }
 .privacy-note .icon { width: 13px; height: 13px; flex: none; margin-top: 1px; }
 .privacy-note code { font-family: var(--font-mono); font-size: 10px; background: var(--surface-3); padding: 1px 4px; border-radius: 4px; }
 
+.ai-target-hint { margin: 6px 0 0; font-size: 10.5px; line-height: 1.5; color: var(--muted); }
+.ai-target-hint strong { color: var(--text-2); font-weight: 600; }
+.ai-controls .input-wrap select { padding-right: 26px; text-overflow: ellipsis; }
 .segment-tabs { display: flex; gap: 2px; padding: 2px; margin-bottom: 6px; border-radius: var(--radius-sm); background: var(--surface-3); }
 .segment-tabs button { flex: 1; height: 28px; border: 0; border-radius: var(--radius-xs); background: transparent; color: var(--text-2); font-size: 12px; }
 .segment-tabs button.active { background: var(--surface); color: var(--text); font-weight: 600; }
@@ -1328,6 +1331,8 @@ body.modal-open { overflow: hidden; }
 .history-main { flex: 1; min-width: 0; }
 .history-scope { display: flex; align-items: center; gap: 4px; font-size: 10.5px; color: var(--muted); }
 .history-scope .icon { width: 11px; height: 11px; }
+.history-target { flex: none; max-width: 96px; padding: 0 5px; border-radius: 4px; background: var(--surface-3); color: var(--text-2); font-size: 9.5px; line-height: 15px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-target.other { background: var(--accent-soft); color: var(--accent); }
 .history-mode { margin-left: 3px; padding: 0 5px; border-radius: 4px; background: var(--surface-3); font-size: 9.5px; line-height: 15px; }
 .history-headline { margin-top: 1px; font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .history-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 1px; font-size: 10px; color: var(--muted); }

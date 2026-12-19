@@ -55,6 +55,9 @@ AI_EVAL_DDL = """
 CREATE TABLE IF NOT EXISTS ai_evaluations (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     created_at TEXT NOT NULL,
+    target_kind TEXT NOT NULL DEFAULT 'me',
+    target_key TEXT NOT NULL DEFAULT 'me',
+    target_name TEXT NOT NULL DEFAULT '我',
     scope_type TEXT NOT NULL,
     date_from TEXT,
     date_to TEXT,
@@ -182,6 +185,14 @@ def _ensure_db() -> None:
         try:
             con.execute(AI_EVAL_DDL)
             con.execute("CREATE INDEX IF NOT EXISTS idx_ai_eval_created ON ai_evaluations(created_at)")
+            cols = {str(r[1]) for r in con.execute("PRAGMA table_info(ai_evaluations)")}
+            for col_name, col_ddl in (
+                ("target_kind", "TEXT NOT NULL DEFAULT 'me'"),
+                ("target_key", "TEXT NOT NULL DEFAULT 'me'"),
+                ("target_name", "TEXT NOT NULL DEFAULT '我'"),
+            ):
+                if col_name not in cols:
+                    con.execute(f"ALTER TABLE ai_evaluations ADD COLUMN {col_name} {col_ddl}")
             con.commit()
         finally:
             con.close()
@@ -1191,6 +1202,13 @@ FOCUS_INSTRUCTIONS = {
     "emotion": "评价侧重：重点评价我的情绪状态、压力与能量变化、自我觉察与调节方式，其他方面可以简略。",
 }
 
+OTHER_FOCUS_INSTRUCTIONS = {
+    "comprehensive": "评价侧重：全面分析「{name}」的思考内容、表达互动、情绪状态、兴趣与行动力，各方面均衡。",
+    "thinking": "评价侧重：重点分析「{name}」的思考方式、观点深度、关注主题与认知特点，其他方面可以简略。",
+    "social": "评价侧重：重点分析「{name}」的表达方式、沟通风格、与朋友或群友的互动模式、社交角色，其他方面可以简略。",
+    "emotion": "评价侧重：重点分析「{name}」在记录中的情绪状态、压力与能量变化、自我觉察与调节方式，其他方面可以简略。",
+}
+
 SYSTEM_PROMPT = (
     "你是一位温和、敏锐、客观的个人成长分析助手。"
     "用户会提供他本人的 QQ 聊天本地纯文本记录（含上下文）。"
@@ -1204,6 +1222,23 @@ SYSTEM_PROMPT = (
 MAP_SYSTEM_PROMPT = (
     "你是一位细致、客观的个人成长分析助手。"
     "用户会给你一部分他本人的 QQ 聊天记录。请只提炼与用户本人（记录中标记为【我】的人）有关的信息，"
+    "不要评价或揣测其他人，不要编造记录中没有的内容，不要输出敏感个人信息。"
+)
+
+OTHER_SYSTEM_PROMPT = (
+    "你是一位温和、敏锐、客观的聊天对象分析助手。"
+    "用户会提供他本地保存的 QQ 聊天纯文本记录（含上下文）。其中标记为【分析对象】的人是用户希望了解的对象，"
+    "不是用户本人；标记为【我】的是用户本人；其余是群友或对方。"
+    "你的任务是基于这些记录评价【分析对象】：思考方式、关注主题、表达风格、情绪状态、社交互动与行动力。"
+    "要求：1) 只依据记录，不臆测、不编造；2) 对分析对象保持尊重，避免给人贴死标签或做心理诊断；"
+    "3) 不评价、不揣测其他人的隐私，不把用户本人的情况算到分析对象头上；"
+    "4) 不复述或输出敏感个人信息（手机号、住址、证件号、密码、密钥等）；5) 引用记录时简短自然；"
+    "6) 语气真诚、有洞察、有建设性；7) 严格按要求输出 JSON 代码块和 Markdown 正文。"
+)
+
+OTHER_MAP_SYSTEM_PROMPT = (
+    "你是一位细致、客观的聊天对象分析助手。"
+    "用户会给你一部分与【分析对象】有关的 QQ 聊天记录。请只提炼与【分析对象】有关的信息，"
     "不要评价或揣测其他人，不要编造记录中没有的内容，不要输出敏感个人信息。"
 )
 
@@ -1236,6 +1271,63 @@ OUTPUT_REQUIREMENTS = '''输出要求：
 ## 可以留意的地方
 ## 给你的建议
 3. 正文控制在 1200-2200 字；每个部分要具体，结合记录中的例子或简短引用，不要空泛；评分要有区分度，不要全部给 80 分；证据不足的维度要明确说明。'''
+
+OTHER_OUTPUT_REQUIREMENTS = '''输出要求：
+1. 先输出一个 ```json 代码块，且必须是合法 JSON（不要注释、不要多余文字），字段如下：
+```json
+{
+  "period_label": "评价范围标签",
+  "headline": "一句话总结，20字以内",
+  "scores": {
+    "思考深度": 80,
+    "表达清晰": 80,
+    "情绪稳定": 80,
+    "好奇心": 80,
+    "社交连接": 80,
+    "行动力": 80
+  },
+  "tags": ["3-6个画像标签"],
+  "highlights": ["分析对象的 2-4 条具体亮点"],
+  "concerns": ["与该对象相处时可以留意的 1-3 点"],
+  "suggestions": ["给用户的 2-4 条与该对象沟通或相处的具体建议"]
+}
+```
+2. 然后在 JSON 代码块之后输出 Markdown 正文，使用且仅使用以下二级标题结构：
+## 总体印象
+## 思考与关注
+## 表达与互动
+## 情绪与状态
+## 具体亮点
+## 可以留意的地方
+## 相处建议
+3. 正文控制在 1200-2200 字；每个部分都要围绕分析对象本人展开，结合记录中的例子或简短引用，不要空泛；评分要有区分度，不要全部给 80 分；证据不足的维度要明确说明；这是供用户参考的第三方画像，不要下诊断式或标签化的结论。'''
+
+
+def _target_display_name(target: Optional[Dict[str, Any]]) -> str:
+    if not target or target.get("kind") == "me":
+        return "我"
+    return _s(target.get("name") or target.get("uin") or target.get("uid") or "分析对象")
+
+
+def _system_prompt_for(target: Optional[Dict[str, Any]]) -> str:
+    return SYSTEM_PROMPT if (not target or target.get("kind") == "me") else OTHER_SYSTEM_PROMPT
+
+
+def _map_system_prompt_for(target: Optional[Dict[str, Any]]) -> str:
+    return MAP_SYSTEM_PROMPT if (not target or target.get("kind") == "me") else OTHER_MAP_SYSTEM_PROMPT
+
+
+def _focus_instruction(focus_key: str, target: Optional[Dict[str, Any]]) -> str:
+    if not target or target.get("kind") == "me":
+        return FOCUS_INSTRUCTIONS.get(focus_key, FOCUS_INSTRUCTIONS["comprehensive"])
+    name = _target_display_name(target)
+    return OTHER_FOCUS_INSTRUCTIONS.get(
+        focus_key, OTHER_FOCUS_INSTRUCTIONS["comprehensive"]
+    ).format(name=name)
+
+
+def _output_requirements_for(target: Optional[Dict[str, Any]]) -> str:
+    return OUTPUT_REQUIREMENTS if (not target or target.get("kind") == "me") else OTHER_OUTPUT_REQUIREMENTS
 
 
 def _ai_config_path() -> Path:
@@ -1297,6 +1389,7 @@ def api_ai_config_get() -> Dict[str, Any]:
         "key_masked": _mask_key(cfg["api_key"]),
         "saved": bool(saved),
         "session_only": session_only,
+        "targets": _ai_target_catalog(),
         "defaults": {"base_url": DEFAULT_AI_BASE_URL, "model": DEFAULT_AI_MODEL},
     }
 
@@ -1529,6 +1622,155 @@ def _resolve_scope(scope_type: str, date_str: str, date_from: str, date_to: str)
     raise ApiError("scope_type 必须为 day / range / all", 400)
 
 
+def _other_anchor_key(anchor: Any) -> str:
+    if not isinstance(anchor, dict):
+        return ""
+    uin = _s(anchor.get("uin") or "").strip()
+    if uin:
+        return "u:" + uin
+    uid = _s(anchor.get("uid") or "").strip()
+    if uid:
+        return "d:" + uid
+    return ""
+
+
+def _ai_target_catalog(cfg_data: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
+    cfg_data = cfg_data or load_config()
+    self_uin = _s(cfg_data.get("account_uin") or "").strip()
+    targets: List[Dict[str, Any]] = [
+        {"key": "me", "kind": "me", "name": "我", "uin": self_uin, "uid": "", "remark": "", "nick": ""}
+    ]
+    for anchor in _normalize_other_anchors(cfg_data.get("other_anchors") or [], self_uin):
+        key = _other_anchor_key(anchor)
+        if not key:
+            continue
+        targets.append(
+            {
+                "key": key,
+                "kind": "other",
+                "name": _s(anchor.get("name") or anchor.get("uin") or anchor.get("uid") or "分析对象"),
+                "uin": _s(anchor.get("uin") or ""),
+                "uid": _s(anchor.get("uid") or ""),
+                "remark": _s(anchor.get("remark") or ""),
+                "nick": _s(anchor.get("nick") or ""),
+                "keywords": list(((anchor.get("rules") or {}).get("keywords") or [])),
+            }
+        )
+    return targets
+
+
+def _resolve_ai_target(raw_target: Any, cfg_data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    cfg_data = cfg_data or load_config()
+    catalog = _ai_target_catalog(cfg_data)
+    target = _s(raw_target or "me").strip()
+    if not target or target in ("me", "self"):
+        return catalog[0]
+    for item in catalog[1:]:
+        if target in (item["key"], item.get("uin"), item.get("uid")):
+            return item
+    raise ApiError("找不到这个分析对象，可能该用户已从「其他人的锚点」中移除", 400)
+
+
+def _target_names(target: Optional[Dict[str, Any]]) -> List[str]:
+    names: List[str] = []
+    if not target or target.get("kind") == "me":
+        return names
+    for value in (target.get("name"), target.get("remark"), target.get("nick")):
+        name = _s(value).strip()
+        if name and name != "我" and name not in names:
+            names.append(name)
+    return names
+
+
+def _text_has_at_name(text: str, name: str) -> bool:
+    if not text or not name:
+        return False
+    pat = "@" + re.escape(name)
+    if name[-1].isdigit():
+        pat += r"(?!\d)"
+    else:
+        pat += r"(?![A-Za-z0-9_\u4e00-\u9fff])"
+    return re.search(pat, text) is not None
+
+
+def _text_mentions_target(text: str, target: Dict[str, Any]) -> bool:
+    if not text or target.get("kind") == "me":
+        return False
+    for name in _target_names(target):
+        if _text_has_at_name(text, name) or ("@ " + name) in text:
+            return True
+    uin = _s(target.get("uin") or "").strip()
+    if uin and re.search(r"(?<!\d)" + re.escape(uin) + r"(?!\d)", text):
+        return True
+    for kw in target.get("keywords") or []:
+        term = _s(kw).strip()
+        if term and term in text:
+            return True
+    return False
+
+
+def _msg_is_target(msg: Dict[str, Any], target: Optional[Dict[str, Any]]) -> bool:
+    if not target or target.get("kind") == "me":
+        return bool(msg.get("is_me"))
+    if target.get("uid") and _s(msg.get("sender_uid") or "").strip() == _s(target.get("uid")).strip():
+        return True
+    if target.get("uin") and _s(msg.get("sender_uin") or "").strip() == _s(target.get("uin")).strip():
+        return True
+    return False
+
+
+def _reply_to_target(msg: Dict[str, Any], target: Dict[str, Any]) -> bool:
+    if not target or target.get("kind") == "me":
+        return False
+    if target.get("uid") and _s(msg.get("reply_to_uid") or "").strip() == _s(target.get("uid")).strip():
+        return True
+    if target.get("uin") and _s(msg.get("reply_to_uin") or "").strip() == _s(target.get("uin")).strip():
+        return True
+    return False
+
+
+def _message_order_key(msg: Dict[str, Any]):
+    return (
+        _i(msg.get("ts"), 0),
+        _s(msg.get("chat_key") or ""),
+        _i(msg.get("seq"), 0),
+        _i(msg.get("raw_msg_id"), 0),
+    )
+
+
+def _filter_messages_for_target(
+    msgs: List[Dict[str, Any]], target: Dict[str, Any], context_window: int = 10
+) -> List[Dict[str, Any]]:
+    """For another person, keep TA's messages, @/reply/QQ mentions and nearby context."""
+    if target.get("kind") == "me":
+        return msgs
+    by_chat: Dict[str, List[Dict[str, Any]]] = {}
+    for msg in msgs:
+        by_chat.setdefault(_s(msg.get("chat_key") or ""), []).append(msg)
+    # Use a useful minimum context even when the anchor context window is 0.
+    context = max(6, min(24, _i(context_window, 10)))
+    selected: Dict[str, Dict[str, Any]] = {}
+    for chat_msgs in by_chat.values():
+        ordered = sorted(chat_msgs, key=_message_order_key)
+        seed_indices: List[int] = []
+        for idx, msg in enumerate(ordered):
+            if (
+                _msg_is_target(msg, target)
+                or _reply_to_target(msg, target)
+                or _text_mentions_target(_s(msg.get("text") or ""), target)
+            ):
+                seed_indices.append(idx)
+        if not seed_indices:
+            continue
+        keep = set()
+        for idx in seed_indices:
+            keep.update(range(max(0, idx - context), min(len(ordered), idx + context + 1)))
+        for idx in keep:
+            msg = ordered[idx]
+            selected[_s(msg.get("msg_uid") or str(id(msg)))] = msg
+    return sorted(selected.values(), key=_message_order_key)
+
+
 def _load_scope_messages(con: sqlite3.Connection, where: str, params: List[Any]) -> List[Dict[str, Any]]:
     rows = con.execute(
         f"SELECT * FROM messages WHERE {where} "
@@ -1538,7 +1780,8 @@ def _load_scope_messages(con: sqlite3.Connection, where: str, params: List[Any])
     return [dict(r) for r in rows]
 
 
-def _scope_stats(msgs: List[Dict[str, Any]]) -> Dict[str, Any]:
+def _scope_stats(msgs: List[Dict[str, Any]], target: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    target = target or {"kind": "me", "key": "me", "name": "我"}
     reasons: Counter = Counter()
     kinds: Counter = Counter()
     chats: Counter = Counter()
@@ -1551,9 +1794,14 @@ def _scope_stats(msgs: List[Dict[str, Any]]) -> Dict[str, Any]:
         if m.get("day"):
             days.add(_s(m.get("day")))
     day_list = sorted(days)
+    mine = sum(1 for m in msgs if m.get("is_me"))
+    target_messages = (
+        sum(1 for m in msgs if _msg_is_target(m, target))
+        if target.get("kind") == "other" else mine
+    )
     return {
         "total": len(msgs),
-        "mine": sum(1 for m in msgs if m.get("is_me")),
+        "mine": mine,
         "anchors": sum(1 for m in msgs if m.get("is_anchor")),
         "chats": len({_s(m.get("chat_key")) for m in msgs}),
         "days": len(day_list),
@@ -1565,6 +1813,10 @@ def _scope_stats(msgs: List[Dict[str, Any]]) -> Dict[str, Any]:
             {"type": k[0], "name": k[1], "count": v}
             for k, v in chats.most_common(8)
         ],
+        "target_kind": target.get("kind") or "me",
+        "target_key": target.get("key") or "me",
+        "target_name": _target_display_name(target),
+        "target_messages": target_messages,
     }
 
 
@@ -1579,20 +1831,38 @@ def _stats_text(stats: Dict[str, Any]) -> str:
         f"{c.get('name', '未知会话')}({c.get('count', 0)}条)"
         for c in (stats.get("top_chats") or [])[:6]
     ) or "无"
+    if stats.get("target_kind") == "other":
+        head = (
+            f"共 {stats.get('total', 0)} 条与分析对象「{stats.get('target_name') or '他人'}」相关的消息"
+            f"（其中分析对象发出的 {stats.get('target_messages', 0)} 条，"
+            f"我发出的 {stats.get('mine', 0)} 条，锚点 {stats.get('anchors', 0)} 条），"
+        )
+    else:
+        head = (
+            f"共 {stats.get('total', 0)} 条消息（其中我发出的 {stats.get('mine', 0)} 条，"
+            f"锚点 {stats.get('anchors', 0)} 条），"
+        )
     return (
-        f"共 {stats.get('total', 0)} 条消息（其中我发出的 {stats.get('mine', 0)} 条，"
-        f"锚点 {stats.get('anchors', 0)} 条），涉及 {stats.get('chats', 0)} 个会话、"
+        head
+        + f"涉及 {stats.get('chats', 0)} 个会话、"
         f"{stats.get('days', 0)} 天，时间范围 {stats.get('date_from', '')} ~ {stats.get('date_to', '')}。"
         f"锚点原因：{reasons_txt}。主要会话：{chats_txt}。消息类型分布：{kinds_txt}。"
     )
 
 
-def _format_transcript_line(msg: Dict[str, Any], max_msg_chars: int = 1200) -> str:
+def _format_transcript_line(
+    msg: Dict[str, Any], target: Optional[Dict[str, Any]] = None, max_msg_chars: int = 1200
+) -> str:
     ts = _s(msg.get("ts_iso") or "")
     short = ts[5:16].replace("T", " ") if len(ts) >= 16 else _s(msg.get("day") or "")
     chat_name = _s(msg.get("chat_name") or "未知会话")
     chat_type = _s(msg.get("chat_type") or "")
-    who = "【我】" if msg.get("is_me") else (_s(msg.get("sender_name") or "对方"))
+    if target and target.get("kind") == "other" and _msg_is_target(msg, target):
+        who = "【分析对象】"
+    elif msg.get("is_me"):
+        who = "【我】"
+    else:
+        who = _s(msg.get("sender_name") or "对方")
     text = _s(msg.get("text") or "").strip()
     text = re.sub(r"\s+", " ", text)
     if not text:
@@ -1606,17 +1876,17 @@ def _format_transcript_line(msg: Dict[str, Any], max_msg_chars: int = 1200) -> s
     return f"[{short}] {chat_label} {who}: {text}"
 
 
-def _transcript_items(msgs: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+def _transcript_items(msgs: List[Dict[str, Any]], target: Optional[Dict[str, Any]] = None) -> List[Dict[str, Any]]:
     items: List[Dict[str, Any]] = []
     for i, m in enumerate(msgs):
-        line = _format_transcript_line(m)
+        line = _format_transcript_line(m, target=target)
         items.append(
             {
                 "idx": i,
                 "row": m,
                 "line": line,
                 "ln": len(line) + 1,
-                "pri": bool(m.get("is_me")) or bool(m.get("is_anchor")),
+                "pri": bool(m.get("is_me")) or bool(m.get("is_anchor")) or _msg_is_target(m, target),
             }
         )
     return items
@@ -1665,15 +1935,19 @@ def _select_items(items: List[Dict[str, Any]], budget_chars: int) -> Tuple[List[
     return [selected[i] for i in sorted(selected)], True
 
 
-def _build_single_transcript(msgs: List[Dict[str, Any]], budget_chars: int):
-    items = _transcript_items(msgs)
+def _build_single_transcript(
+    msgs: List[Dict[str, Any]], budget_chars: int, target: Optional[Dict[str, Any]] = None
+):
+    items = _transcript_items(msgs, target)
     selected, sampled = _select_items(items, budget_chars)
     lines = [it["line"] for it in selected]
     return "\n".join(lines), len(selected), sampled, ""
 
 
-def _build_deep_chunks(msgs: List[Dict[str, Any]]):
-    items = _transcript_items(msgs)
+def _build_deep_chunks(
+    msgs: List[Dict[str, Any]], target: Optional[Dict[str, Any]] = None
+):
+    items = _transcript_items(msgs, target)
     max_total = DEEP_MAX_CHUNKS * DEEP_CHUNK_CHARS
     selected, sampled = _select_items(items, max_total)
     chunks: List[List[Dict[str, Any]]] = []
@@ -1712,11 +1986,18 @@ def build_evaluation_prompt(
     material_title: str,
     material_text: str,
     extra_note: str = "",
+    target: Optional[Dict[str, Any]] = None,
 ) -> str:
+    is_other = bool(target and target.get("kind") == "other")
+    name = _target_display_name(target)
+    if is_other:
+        intro = f"请根据 {scope_label} 的 QQ 聊天记录，对「{name}」做一个有洞察力的画像分析。注意：分析对象是「{name}」，不是用户本人。"
+    else:
+        intro = f"请对我在 {scope_label} 的 QQ 聊天记录做一个有洞察力的个人评价。"
     parts = [
-        f"请对我在 {scope_label} 的 QQ 聊天记录做一个有洞察力的个人评价。",
+        intro,
         "",
-        FOCUS_INSTRUCTIONS.get(focus_key, FOCUS_INSTRUCTIONS["comprehensive"]),
+        _focus_instruction(focus_key, target),
         "",
         "【数据概况】",
         stats_text,
@@ -1729,15 +2010,34 @@ def build_evaluation_prompt(
             f"【{material_title}】",
             material_text,
             "",
-            OUTPUT_REQUIREMENTS,
+            _output_requirements_for(target),
         ]
     )
     return "\n".join(parts)
 
 
 def build_map_prompt(
-    scope_label: str, idx: int, total: int, chunk_label: str, chunk_text: str
+    scope_label: str,
+    idx: int,
+    total: int,
+    chunk_label: str,
+    chunk_text: str,
+    target: Optional[Dict[str, Any]] = None,
 ) -> str:
+    if target and target.get("kind") == "other":
+        name = _target_display_name(target)
+        return f"""下面是 {scope_label} 中与【分析对象】{name} 相关的一部分 QQ 聊天记录，第 {idx}/{total} 段（时间范围 {chunk_label}）。
+请只站在观察者的角度，提炼其中与【分析对象】{name} 有关的信息，不要评价或揣测其他人，不要编造，不要输出敏感个人信息：
+1. {name} 在这一段里表达的观点、想法、关注话题（尽量具体）
+2. {name} 的情绪状态与语气特点
+3. {name} 与他人互动的方式、承担的角色
+4. 值得在最终报告中引用的 1-3 句简短原话（只引用【分析对象】的发言）
+5. 这一段体现出的变化或矛盾（若有）
+用 400-700 字中文输出，条目清晰，不要写 JSON。
+注意：记录中标记为【分析对象】的消息才是 {name}，标记为【我】的是用户本人，其余是其他人。若某段信息很少，就如实简短说明。
+
+【聊天记录】
+{chunk_text}"""
     return f"""下面是我在 {scope_label} 的一部分 QQ 聊天记录，第 {idx}/{total} 段（时间范围 {chunk_label}）。
 请只站在观察者的角度，提炼其中与本人（记录中标记为【我】的消息）有关的信息，不要评价或揣测其他人，不要编造，不要输出敏感个人信息：
 1. 我在这一段里表达的观点、想法、关注话题（尽量具体）
@@ -1760,45 +2060,69 @@ def api_ai_preview(body: Dict[str, Any]) -> Dict[str, Any]:
         _s(body.get("date_from") or ""),
         _s(body.get("date_to") or ""),
     )
+    cfg_data = load_config()
+    target = _resolve_ai_target(body.get("target"), cfg_data)
+    max_deep_chars = DEEP_MAX_CHUNKS * DEEP_CHUNK_CHARS
+
+    def payload(total: int, mine: int, anchors: int, chats: int, days: int,
+                dmin: str, dmax: str, est_chars: int, target_messages: int) -> Dict[str, Any]:
+        deep_chars = min(est_chars, max_deep_chars)
+        chunks_est = max(1, int(math.ceil(deep_chars / DEEP_CHUNK_CHARS))) if total else 0
+        return {
+            "scope_type": scope_type,
+            "scope_label": scope_label,
+            "target_key": target["key"],
+            "target_kind": target["kind"],
+            "target_name": _target_display_name(target),
+            "message_count": total,
+            "my_messages": mine,
+            "target_messages": target_messages,
+            "anchors": anchors,
+            "chats": chats,
+            "days": days,
+            "date_from": dmin if total else "",
+            "date_to": dmax if total else "",
+            "estimated_chars": est_chars,
+            "fast_budget": MODE_BUDGETS["fast"],
+            "standard_budget": MODE_BUDGETS["standard"],
+            "deep_chunks_est": chunks_est,
+            "deep_max_chunks": DEEP_MAX_CHUNKS,
+        }
+
     con = _connect()
     try:
-        row = con.execute(
-            f"""
-            SELECT COUNT(*) AS total,
-                   COALESCE(SUM(is_me), 0) AS mine,
-                   COALESCE(SUM(is_anchor), 0) AS anchors,
-                   COUNT(DISTINCT chat_key) AS chats,
-                   COUNT(DISTINCT day) AS days,
-                   MIN(day) AS dmin,
-                   MAX(day) AS dmax,
-                   COALESCE(SUM(LENGTH(text)), 0) AS chars
-            FROM messages WHERE {where}
-            """,
-            params,
-        ).fetchone()
+        if target["kind"] == "me":
+            row = con.execute(
+                f"""
+                SELECT COUNT(*) AS total,
+                       COALESCE(SUM(is_me), 0) AS mine,
+                       COALESCE(SUM(is_anchor), 0) AS anchors,
+                       COUNT(DISTINCT chat_key) AS chats,
+                       COUNT(DISTINCT day) AS days,
+                       MIN(day) AS dmin,
+                       MAX(day) AS dmax,
+                       COALESCE(SUM(LENGTH(text)), 0) AS chars
+                FROM messages WHERE {where}
+                """,
+                params,
+            ).fetchone()
+            total = _i(row["total"])
+            mine = _i(row["mine"])
+            est_chars = _i(row["chars"]) + total * 55
+            return payload(
+                total, mine, _i(row["anchors"]), _i(row["chats"]), _i(row["days"]),
+                _s(row["dmin"]), _s(row["dmax"]), est_chars, mine,
+            )
+        msgs = _load_scope_messages(con, where, params)
     finally:
         con.close()
-    total = _i(row["total"])
-    est_chars = _i(row["chars"]) + total * 55
-    max_deep_chars = DEEP_MAX_CHUNKS * DEEP_CHUNK_CHARS
-    deep_chars = min(est_chars, max_deep_chars)
-    chunks_est = max(1, int(math.ceil(deep_chars / DEEP_CHUNK_CHARS))) if total else 0
-    return {
-        "scope_type": scope_type,
-        "scope_label": scope_label,
-        "message_count": total,
-        "my_messages": _i(row["mine"]),
-        "anchors": _i(row["anchors"]),
-        "chats": _i(row["chats"]),
-        "days": _i(row["days"]),
-        "date_from": _s(row["dmin"]) if total else "",
-        "date_to": _s(row["dmax"]) if total else "",
-        "estimated_chars": est_chars,
-        "fast_budget": MODE_BUDGETS["fast"],
-        "standard_budget": MODE_BUDGETS["standard"],
-        "deep_chunks_est": chunks_est,
-        "deep_max_chunks": DEEP_MAX_CHUNKS,
-    }
+    related = _filter_messages_for_target(msgs, target, _i(cfg_data.get("context_window"), 10))
+    stats = _scope_stats(related, target)
+    est_chars = sum(len(_s(m.get("text") or "")) for m in related) + stats["total"] * 55
+    return payload(
+        stats["total"], stats["mine"], stats["anchors"], stats["chats"], stats["days"],
+        stats["date_from"], stats["date_to"], est_chars, stats["target_messages"],
+    )
 
 
 def _prepare_ai_evaluation(body: Dict[str, Any]) -> Dict[str, Any]:
@@ -1818,14 +2142,24 @@ def _prepare_ai_evaluation(body: Dict[str, Any]) -> Dict[str, Any]:
     cfg = _effective_ai(body)
     if not cfg.get("api_key"):
         raise ApiError("请先手动填写 AI API Key", 400)
+    cfg_data = load_config()
+    target = _resolve_ai_target(body.get("target"), cfg_data)
     con = _connect()
     try:
         msgs = _load_scope_messages(con, where, params)
     finally:
         con.close()
+    if target["kind"] == "other":
+        msgs = _filter_messages_for_target(msgs, target, _i(cfg_data.get("context_window"), 10))
+        if not msgs:
+            raise ApiError(
+                f"该时间范围内没有找到与「{_target_display_name(target)}」相关的聊天记录；"
+                "可能 TA 在这段时间没有发言或没有被提及，请换一个范围再试。",
+                400,
+            )
     if not msgs:
         raise ApiError("该时间范围内没有可用的聊天记录", 400)
-    stats = _scope_stats(msgs)
+    stats = _scope_stats(msgs, target)
     return {
         "scope_type": scope_type,
         "scope_label": scope_label,
@@ -1834,6 +2168,10 @@ def _prepare_ai_evaluation(body: Dict[str, Any]) -> Dict[str, Any]:
         "mode": mode,
         "focus": focus,
         "config": cfg,
+        "target": target,
+        "target_key": target["key"],
+        "target_kind": target["kind"],
+        "target_name": _target_display_name(target),
         "msgs": msgs,
         "stats": stats,
     }
@@ -1885,12 +2223,16 @@ def _save_evaluation(
         cur = con.execute(
             """
             INSERT INTO ai_evaluations(
-                created_at, scope_type, date_from, date_to, mode, focus, model, base_url,
-                stats_json, response_markdown, parsed_json, duration_seconds, status, error
-            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+                created_at, target_kind, target_key, target_name, scope_type, date_from, date_to,
+                mode, focus, model, base_url, stats_json, response_markdown, parsed_json,
+                duration_seconds, status, error
+            ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             """,
             (
                 _now_iso(),
+                prep.get("target_kind") or "me",
+                prep.get("target_key") or "me",
+                prep.get("target_name") or "我",
                 prep.get("scope_type"),
                 prep.get("date_from"),
                 prep.get("date_to"),
@@ -1926,19 +2268,25 @@ def _generate_evaluation(prep: Dict[str, Any], send) -> Dict[str, Any]:
     scope_label: str = prep["scope_label"]
     mode: str = prep["mode"]
     focus: str = prep["focus"]
+    target: Dict[str, Any] = prep.get("target") or {"kind": "me", "key": "me", "name": "我"}
+    target_name = _target_display_name(target)
+    target_kind = _s(target.get("kind") or "me")
     public_stats = _public_stats(stats, scope_label)
 
     chunks: List[List[Dict[str, Any]]] = []
     sampled = False
     selected_count = len(msgs)
     if mode == "deep":
-        chunks, sampled, selected_count = _build_deep_chunks(msgs)
+        chunks, sampled, selected_count = _build_deep_chunks(msgs, target)
         if not chunks:
             raise AIError("没有可用于分析的记录")
     send(
         {
             "type": "start",
             "scope_label": scope_label,
+            "target_key": target.get("key") or "me",
+            "target_kind": target_kind,
+            "target_name": target_name,
             "mode": mode,
             "focus": focus,
             "model": cfg.get("model"),
@@ -1963,7 +2311,7 @@ def _generate_evaluation(prep: Dict[str, Any], send) -> Dict[str, Any]:
                 }
             )
             chunk_text = "\n".join(it["line"] for it in chunk)
-            map_prompt = build_map_prompt(scope_label, i, total_chunks, label, chunk_text)
+            map_prompt = build_map_prompt(scope_label, i, total_chunks, label, chunk_text, target=target)
             summary: Optional[str] = None
             attempt_err: Optional[str] = None
             for attempt in range(2):
@@ -1971,7 +2319,7 @@ def _generate_evaluation(prep: Dict[str, Any], send) -> Dict[str, Any]:
                     summary = ai_chat_once(
                         cfg,
                         [
-                            {"role": "system", "content": MAP_SYSTEM_PROMPT},
+                            {"role": "system", "content": _map_system_prompt_for(target)},
                             {"role": "user", "content": map_prompt},
                         ],
                         timeout=220,
@@ -2022,10 +2370,11 @@ def _generate_evaluation(prep: Dict[str, Any], send) -> Dict[str, Any]:
             "分段阅读摘要",
             "\n\n".join(summaries),
             extra_note,
+            target=target,
         )
     else:
         budget = MODE_BUDGETS.get(mode, MODE_BUDGETS["standard"])
-        transcript, selected_count, sampled, _ = _build_single_transcript(msgs, budget)
+        transcript, selected_count, sampled, _ = _build_single_transcript(msgs, budget, target)
         send(
             {
                 "type": "progress",
@@ -2038,13 +2387,21 @@ def _generate_evaluation(prep: Dict[str, Any], send) -> Dict[str, Any]:
         extra_note = ""
         if sampled:
             extra_note = f"记录较多，共 {len(msgs)} 条消息，已按时间与重点均匀抽取 {selected_count} 条纳入本次分析。"
+        if target_kind == "other":
+            material_title = (
+                f"与「{target_name}」相关的聊天记录（已转为纯文本，"
+                f"【分析对象】代表{target_name}，【我】代表用户本人）"
+            )
+        else:
+            material_title = "聊天记录（已转为纯文本，【我】代表本人）"
         prompt = build_evaluation_prompt(
             scope_label,
             _stats_text(stats),
             focus,
-            "聊天记录（已转为纯文本，【我】代表本人）",
+            material_title,
             transcript,
             extra_note,
+            target=target,
         )
         send(
             {
@@ -2058,7 +2415,7 @@ def _generate_evaluation(prep: Dict[str, Any], send) -> Dict[str, Any]:
 
     full_text = ""
     messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "system", "content": _system_prompt_for(target)},
         {"role": "user", "content": prompt},
     ]
     for token in ai_chat_stream(cfg, messages, timeout=300):
@@ -2072,6 +2429,9 @@ def _generate_evaluation(prep: Dict[str, Any], send) -> Dict[str, Any]:
     return {
         "evaluation_id": eval_id,
         "scope_label": scope_label,
+        "target_key": target.get("key") or "me",
+        "target_kind": target_kind,
+        "target_name": target_name,
         "mode": mode,
         "focus": focus,
         "model": cfg.get("model"),
@@ -2089,8 +2449,8 @@ def api_ai_evaluations(query: Dict[str, List[str]]) -> Dict[str, Any]:
         total = con.execute("SELECT COUNT(*) FROM ai_evaluations").fetchone()[0]
         rows = con.execute(
             """
-            SELECT id, created_at, scope_type, date_from, date_to, mode, focus, model,
-                   duration_seconds, status, parsed_json, stats_json,
+            SELECT id, created_at, target_kind, target_key, target_name, scope_type, date_from,
+                   date_to, mode, focus, model, duration_seconds, status, parsed_json, stats_json,
                    substr(COALESCE(response_markdown, ''), 1, 260) AS preview
             FROM ai_evaluations
             ORDER BY id DESC LIMIT ? OFFSET ?
@@ -2111,6 +2471,9 @@ def api_ai_evaluations(query: Dict[str, List[str]]) -> Dict[str, Any]:
                 {
                     "id": _i(r["id"]),
                     "created_at": r["created_at"],
+                    "target_kind": _safe(r, "target_kind", "me") or "me",
+                    "target_key": _safe(r, "target_key", "me") or "me",
+                    "target_name": _safe(r, "target_name", "我") or "我",
                     "scope_type": r["scope_type"],
                     "date_from": r["date_from"],
                     "date_to": r["date_to"],
@@ -2142,6 +2505,9 @@ def api_ai_evaluation_detail(eval_id: int) -> Dict[str, Any]:
             "evaluation": {
                 "id": _i(r["id"]),
                 "created_at": r["created_at"],
+                "target_kind": _safe(r, "target_kind", "me") or "me",
+                "target_key": _safe(r, "target_key", "me") or "me",
+                "target_name": _safe(r, "target_name", "我") or "我",
                 "scope_type": r["scope_type"],
                 "date_from": r["date_from"],
                 "date_to": r["date_to"],

@@ -315,6 +315,7 @@
       expandedContext: new Set(),
     },
     ai: {
+      target: 'me',
       scopeType: 'day',
       date: '',
       date_from: '',
@@ -339,7 +340,7 @@
   const PAGE_META = {
     dashboard: { title: '总览', subtitle: '你的聊天思考轨迹与活跃度概览' },
     records: { title: '记录时间线', subtitle: '按会话、锚点与类型浏览关于你的记录' },
-    ai: { title: 'AI 个人画像', subtitle: '用你自己的 API Key 生成阶段性或整体评价' },
+    ai: { title: 'AI 个人画像', subtitle: '用你自己的 API Key 生成阶段性评价，可分析我或已添加的其他人' },
     settings: { title: '设置与抓取', subtitle: '定时任务、手动抓取与本地数据管理' },
   };
 

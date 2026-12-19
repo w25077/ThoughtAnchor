@@ -180,6 +180,9 @@
 |---|---|
 | id | 自增主键 |
 | created_at | 生成时间（本地时区 ISO） |
+| target_kind | 分析对象类型：`me`（我）/ `other`（已添加的其他锚点） |
+| target_key | 分析对象标识：`me` 或 `u:<QQ号>` / `d:<uid>` |
+| target_name | 生成时的分析对象显示名 |
 | scope_type | `day` / `range` / `all` |
 | date_from / date_to | 评价范围起止日期（整体为 NULL） |
 | mode | `fast` / `standard` / `deep` |

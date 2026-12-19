@@ -108,7 +108,7 @@
       '<div class="ob-feature-grid">' +
       '<div class="ob-feature">' + icon('zap') + '<b>自动归档</b><span>每天定时从 QQ 本地库抓取关于你的新记录，全部转成纯文本保存。</span></div>' +
       '<div class="ob-feature">' + icon('layers') + '<b>上下文回看</b><span>每个锚点前后自动带入 N 条上下文，重叠窗口自动合并成片段。</span></div>' +
-      '<div class="ob-feature">' + icon('brain') + '<b>AI 个人画像</b><span>用你自己的 API Key 生成当天、时间段或整体评价。</span></div>' +
+      '<div class="ob-feature">' + icon('brain') + '<b>AI 个人画像</b><span>用你自己的 API Key 为我或已添加的其他人生成当天、时间段或整体评价。</span></div>' +
       '</div>' +
       '<div class="ob-privacy">' + icon('shield') + '<span>全部数据保存在本机 · 不上传网络 · API Key 只发送给你选择的 AI 服务商</span></div>' +
       '</div>'
@@ -227,7 +227,7 @@
     const hint = ai.has_key ? '已保存 ' + (ai.key_masked || '密钥') + '，留空继续使用' : '需要手动填写';
     return (
       '<div class="ob-step-head"><span class="ob-kicker">04 · 可选</span><h2>配置 AI 个人画像</h2>' +
-      '<p>填写你自己的 AI API Key 后，可在「AI 个人画像」页生成当天、时间段或整体评价。这一步可以跳过，之后也能再配置。</p></div>' +
+      '<p>填写你自己的 AI API Key 后，可在「AI 个人画像」页生成当天、时间段或整体评价，也可以选择已添加的其他锚点作为分析对象。这一步可以跳过，之后也能再配置。</p></div>' +
       '<div class="ob-ai-card">' +
       '<div class="preset-row" id="ob-ai-presets">' + Object.keys(AI_PRESETS).map(function (k) {
         return '<button type="button" class="chip preset-chip' + (k === activePreset ? ' active' : '') + '" data-preset="' + k + '">' + esc(AI_PRESETS[k].label) + '</button>';
@@ -275,7 +275,7 @@
       '</div>' +
       '<label class="ob-finish-check"><input type="checkbox" id="ob-immediate"' + (o.immediateCapture ? ' checked' : '') + '><span class="switch"></span>' +
       '<span><b>完成后立即抓取一次新记录</b><small>读取当前 QQ 本地记录并生成第一批数据（需要 QQ 已登录运行，通常只需几秒到十几秒）</small></span></label>' +
-      '<div class="ob-callout info">' + icon('info') + '<div>抓取完成后可在「总览」看统计、在「记录时间线」看上下文、在「AI 个人画像」生成评价；随时可在「设置与抓取」修改锚点上下文条数、规则、时间与 API Key。</div></div>'
+      '<div class="ob-callout info">' + icon('info') + '<div>抓取完成后可在「总览」看统计、在「记录时间线」看上下文、在「AI 个人画像」生成我或其他人的评价；随时可在「设置与抓取」修改锚点上下文条数、规则、时间与 API Key。</div></div>'
     );
   }
 
