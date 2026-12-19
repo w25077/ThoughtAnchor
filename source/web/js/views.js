@@ -497,6 +497,9 @@
     const counts = {};
     ((state.overview && state.overview.anchor_reasons) || []).forEach(function (r) { counts[r.reason] = r.count; });
     const keys = ['self_sent', 'at_me', 'reply_to_me', 'qq_mentioned'];
+    ['other_sent', 'other_at', 'other_reply', 'other_qq', 'other_keyword'].forEach(function (k) {
+      if (counts[k] && keys.indexOf(k) < 0) keys.push(k);
+    });
     const selected = state.records.filters.reason || '';
     return keys.map(function (k) {
       const m = REASON_META[k] || { label: k, color: '#94a3b8', icon: 'star' };
@@ -2069,6 +2072,93 @@
     return String(v || '').split(/[\n,，;；]+/).map(function (x) { return x.trim(); }).filter(Boolean);
   }
 
+  function oaHelper() { return QQR.otherAnchors || null; }
+  function oaKey(a) {
+    const h = oaHelper();
+    if (h && h.keyOf) return h.keyOf(a);
+    return (a && a.uin) ? ('u:' + a.uin) : (a && a.uid ? ('d:' + a.uid) : '');
+  }
+  function oaRules(a) {
+    const h = oaHelper();
+    const r = h && h.normalizeRules ? h.normalizeRules(a && a.rules) : (a && a.rules) || {};
+    return {
+      user_sent: r.user_sent !== false,
+      at_user: r.at_user !== false,
+      reply_to_user: r.reply_to_user !== false,
+      qq_mentioned: r.qq_mentioned !== false,
+      keywords: Array.isArray(r.keywords) ? r.keywords : [],
+      include_at_all: !!r.include_at_all,
+    };
+  }
+  function oaSummary(a) {
+    const h = oaHelper();
+    if (h && h.rulesSummary) return h.rulesSummary(a);
+    return '';
+  }
+
+  function oaRuleToggleHTML(ruleKey, checked, title, desc, disabled) {
+    return (
+      '<label class="rule-toggle oa-rule-toggle' + (disabled ? ' disabled' : '') + '">' +
+      '<input type="checkbox" data-oa-rule="' + esc(ruleKey) + '"' + (checked ? ' checked' : '') + (disabled ? ' disabled' : '') + '>' +
+      '<span class="switch"></span>' +
+      '<span class="rule-toggle-text"><b>' + esc(title) + '</b><small>' + esc(desc) + '</small></span>' +
+      '</label>'
+    );
+  }
+
+  function otherAnchorsListHTML(anchors) {
+    if (!anchors || !anchors.length) {
+      return (
+        '<div class="oa-empty">' +
+          '<div class="oa-empty-icon">' + icon('users') + '</div>' +
+          '<div class="oa-empty-text"><b>还没有添加其他人</b><span>添加 QQ 好友或群聊成员作为锚点，并分别为 TA 设置锚点规则。</span></div>' +
+        '</div>'
+      );
+    }
+    return anchors.map(function (a) {
+      const r = oaRules(a);
+      const key = oaKey(a);
+      const title = a.name || a.remark || a.nick || a.uin || a.uid || '未命名用户';
+      const badges = [];
+      if (a.is_friend) badges.push('<span class="oa-tag friend">好友</span>');
+      if (Number(a.group_count || 0) > 0) badges.push('<span class="oa-tag group">群聊 ' + esc(a.group_count) + '</span>');
+      const keywords = (r.keywords || []).join(', ');
+      return (
+        '<div class="oa-card" data-oa-key="' + esc(key) + '">' +
+          '<div class="oa-head">' +
+            '<div class="avatar sm ' + avatarClass(title) + '">' + esc(initialOf(title)) + '</div>' +
+            '<div class="oa-main">' +
+              '<div class="oa-name">' + esc(title) + badges.join('') + '</div>' +
+              '<div class="oa-sub"><span class="mono">QQ ' + esc(a.uin || '—') + '</span></div>' +
+              '<div class="oa-rule-summary">' + icon('filter') + '<span>' + esc(oaSummary(a)) + '</span></div>' +
+            '</div>' +
+            '<div class="oa-card-actions">' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-oa-edit>' + icon('filter') + '<span>编辑规则</span></button>' +
+              '<button type="button" class="icon-btn tiny oa-remove-btn" data-oa-remove title="移除这个锚点" aria-label="移除这个锚点">' + icon('trash') + '</button>' +
+            '</div>' +
+          '</div>' +
+          '<div class="oa-editor">' +
+            '<div class="oa-editor-head">' + icon('filter') + '<span>「' + esc(title) + '」的锚点规则</span><em>满足任一规则即记为锚点</em></div>' +
+            '<div class="rules-toggles oa-rules-toggles">' +
+              oaRuleToggleHTML('user_sent', r.user_sent, 'TA 发出的消息', '保留 TA 的所有发言') +
+              oaRuleToggleHTML('at_user', r.at_user, '别人 @ TA', '群聊中 @TA 的消息') +
+              oaRuleToggleHTML('reply_to_user', r.reply_to_user, '回复 / 引用 TA', '别人回复 TA 的消息') +
+              oaRuleToggleHTML('qq_mentioned', r.qq_mentioned && !!a.uin, '正文含 TA 的 QQ 号', a.uin ? '文本匹配 TA 的 QQ 号' : '没有 QQ 号，无法使用此规则', !a.uin) +
+              oaRuleToggleHTML('include_at_all', r.include_at_all, '@全体成员', '群公告也作为锚点') +
+            '</div>' +
+            '<div class="rules-keywords-row"><label class="field-label">TA 的关键词锚点 <span class="label-hint">可选，用逗号分隔</span></label>' +
+              '<div class="input-wrap">' + icon('search') + '<input type="text" data-oa-keywords value="' + esc(keywords) + '" placeholder="例如：项目名, 某个昵称" autocomplete="off"></div></div>' +
+            '<div class="oa-editor-actions">' +
+              '<button type="button" class="btn btn-primary btn-sm" data-oa-save>' + icon('check') + '<span>保存规则</span></button>' +
+              '<button type="button" class="btn btn-ghost btn-sm" data-oa-cancel>取消</button>' +
+              '<span class="muted">保存后下次抓取生效</span>' +
+            '</div>' +
+          '</div>' +
+        '</div>'
+      );
+    }).join('');
+  }
+
   function activateSettingsTab(tab) {
     if (!tab) return;
     state.settings.tab = tab;
@@ -2094,6 +2184,7 @@
     const ar = appCfg.anchor_rules || {};
     const cw = Math.max(0, Math.min(50, Number(appCfg.context_window != null ? appCfg.context_window : 10) || 0));
     const qqRuleOn = Array.isArray(ar.text_terms) && ar.text_terms.length > 0;
+    let otherAnchors = Array.isArray(appCfg.other_anchors) ? appCfg.other_anchors.slice() : [];
 
     const qTab = state.query && state.query.tab;
     let activeTab = (state.settings && state.settings.tab) || 'schedule';
@@ -2174,6 +2265,11 @@
       '<button type="button" class="btn btn-ghost" id="btn-save-rules-capture">' + icon('zap') + '<span>保存并重新抓取</span></button>' +
       '<span class="muted" id="rules-applied-hint">当前：锚点前后各 ' + cw + ' 条 · 下次抓取后生效</span>' +
       '</div></div>' +
+      '<div class="card settings-card other-anchors-card">' +
+      '<div class="card-head"><div><div class="card-title">' + icon('users') + '其他人的锚点 <span class="count-badge" id="other-anchors-count">' + otherAnchors.length + '</span></div><div class="card-sub">把 QQ 好友或群聊成员也设为锚点；每个人都可以单独编辑规则，保存后下次抓取生效</div></div>' +
+      '<button type="button" class="btn btn-primary btn-sm" id="btn-add-other-anchor">' + icon('plus') + '<span>添加其他人</span></button></div>' +
+      '<div id="other-anchors-list" class="oa-list">' + otherAnchorsListHTML(otherAnchors) + '</div>' +
+      '</div>' +
       '</section>' +
 
       '<section class="' + paneCls('capture') + '" data-pane="capture">' +
@@ -2201,7 +2297,7 @@
       '<div class="info-row"><span class="info-key">' + icon('database') + '数据库大小</span><span class="info-val">' + fmtBytes(ov.db && ov.db.size_bytes) + '</span></div>' +
       '<div class="info-row"><span class="info-key">' + icon('layers') + '已记录消息</span><span class="info-val">' + fmtInt(t.messages || 0) + ' 条 · ' + fmtInt(t.segments || 0) + ' 片段</span></div>' +
       '<div class="info-row"><span class="info-key">' + icon('folder') + '数据目录</span><span class="info-val mono ellipsis" title="' + esc((ov.db && ov.db.path) || '') + '">' + esc((ov.db && ov.db.path) || '—') + '</span></div>' +
-      '<div class="info-row"><span class="info-key">' + icon('cpu') + '版本</span><span class="info-val">思绪锚点 v' + esc((ov.app && ov.app.version) || '1.1.0') + ' · Schema v' + esc((ov.app && ov.app.schema_version) || '1') + '</span></div>' +
+      '<div class="info-row"><span class="info-key">' + icon('cpu') + '版本</span><span class="info-val">思绪锚点 v' + esc((ov.app && ov.app.version) || '1.2.0') + ' · Schema v' + esc((ov.app && ov.app.schema_version) || '1') + '</span></div>' +
       '</div>' +
       '<div class="system-actions">' +
       '<button type="button" class="btn btn-ghost" id="btn-open-folder">' + icon('folder') + '打开数据文件夹</button>' +
@@ -2210,7 +2306,7 @@
       '</div></div>' +
       '<div class="card settings-card update-card">' +
       '<div class="card-head"><div><div class="card-title">' + icon('refresh') + '版本更新</div><div class="card-sub">从 GitHub Releases 检查新版本；下载后自动替换并重启</div></div>' +
-      '<span class="update-current-pill">当前 v' + esc((ov.app && ov.app.version) || '1.1.0') + '</span></div>' +
+      '<span class="update-current-pill">当前 v' + esc((ov.app && ov.app.version) || '1.2.0') + '</span></div>' +
       '<div class="update-panel">' +
       '<div class="update-panel-text"><b>自动检查更新已开启</b><span>启动时会静默检查一次；发现新版本会弹窗询问，由你决定是否更新。</span></div>' +
       '<button type="button" class="btn btn-primary" id="btn-check-update">' + icon('refresh') + '<span>检查更新</span></button>' +
@@ -2328,6 +2424,106 @@
     if (reopenOnboardingBtn) {
       reopenOnboardingBtn.addEventListener('click', function () {
         if (QQR.onboarding && QQR.onboarding.open) QQR.onboarding.open(true);
+      });
+    }
+
+    const otherListEl = $('#other-anchors-list', view);
+    const otherCountEl = $('#other-anchors-count', view);
+    function paintOtherAnchors() {
+      if (otherListEl) otherListEl.innerHTML = otherAnchorsListHTML(otherAnchors);
+      if (otherCountEl) otherCountEl.textContent = String(otherAnchors.length);
+    }
+    async function persistOtherAnchors(next) {
+      const res = await api.post('/api/settings', { other_anchors: next });
+      state.appSettings = res;
+      const saved = res && res.config && Array.isArray(res.config.other_anchors) ? res.config.other_anchors : next;
+      otherAnchors = saved.slice();
+      paintOtherAnchors();
+      return otherAnchors;
+    }
+    const addOtherBtn = $('#btn-add-other-anchor', view);
+    if (addOtherBtn) {
+      addOtherBtn.addEventListener('click', function () {
+        const helper = QQR.otherAnchors;
+        if (!helper || !helper.openPicker) {
+          toast('选择器尚未加载，请刷新页面后重试', 'error');
+          return;
+        }
+        helper.openPicker({
+          anchors: otherAnchors.slice(),
+          onAdd: async function (candidate) {
+            const entry = helper.candidateToAnchor(candidate);
+            return await persistOtherAnchors(otherAnchors.concat([entry]));
+          },
+        });
+      });
+    }
+    if (otherListEl) {
+      otherListEl.addEventListener('click', async function (e) {
+        const card = e.target.closest('.oa-card');
+        if (!card) return;
+        const key = card.getAttribute('data-oa-key');
+        if (e.target.closest('[data-oa-edit]')) {
+          card.classList.toggle('editing');
+          return;
+        }
+        if (e.target.closest('[data-oa-cancel]')) {
+          card.classList.remove('editing');
+          return;
+        }
+        if (e.target.closest('[data-oa-remove]')) {
+          const anchor = otherAnchors.find(function (a) { return oaKey(a) === key; });
+          const name = anchor ? (anchor.name || anchor.uin || anchor.uid) : '该用户';
+          const ok = await confirmDialog({
+            title: '移除锚点',
+            message: '移除「' + name + '」后，TA 的锚点规则将不再生效；已经抓取并保存的记录不会删除。',
+            confirmText: '移除',
+            danger: true,
+          });
+          if (!ok) return;
+          try {
+            await persistOtherAnchors(otherAnchors.filter(function (a) { return oaKey(a) !== key; }));
+            toast('已移除锚点「' + name + '」', 'success');
+          } catch (err) {
+            toast((err && err.message) || '移除失败', 'error', 4200);
+          }
+          return;
+        }
+        const saveBtn = e.target.closest('[data-oa-save]');
+        if (saveBtn) {
+          const rules = {
+            user_sent: false,
+            at_user: false,
+            reply_to_user: false,
+            qq_mentioned: false,
+            keywords: splitKeywordList((card.querySelector('[data-oa-keywords]') || {}).value || ''),
+            include_at_all: false,
+          };
+          card.querySelectorAll('[data-oa-rule]').forEach(function (inp) {
+            rules[inp.getAttribute('data-oa-rule')] = !!inp.checked;
+          });
+          const any = rules.user_sent || rules.at_user || rules.reply_to_user || rules.qq_mentioned || rules.include_at_all || rules.keywords.length;
+          if (!any) {
+            toast('请至少保留一个锚点规则', 'warn');
+            return;
+          }
+          const orig = saveBtn.innerHTML;
+          saveBtn.disabled = true;
+          saveBtn.innerHTML = '<span class="spinner sm"></span><span>保存中…</span>';
+          const current = otherAnchors.find(function (a) { return oaKey(a) === key; }) || {};
+          const title = current.name || current.uin || current.uid || '该用户';
+          try {
+            const next = otherAnchors.map(function (a) {
+              return oaKey(a) === key ? Object.assign({}, a, { rules: rules }) : a;
+            });
+            await persistOtherAnchors(next);
+            toast('「' + title + '」的锚点规则已保存，下次抓取生效', 'success', 3200);
+          } catch (err) {
+            saveBtn.disabled = false;
+            saveBtn.innerHTML = orig;
+            toast((err && err.message) || '保存规则失败', 'error', 4500);
+          }
+        }
       });
     }
 

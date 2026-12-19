@@ -18,6 +18,12 @@ from .sqlcipher_reader import sqlite_uri_ro
 
 LOG = logging.getLogger("qqrec.extract")
 
+REASON_KEYS = (
+    "self_sent", "at_me", "reply_to_me", "qq_mentioned", "text_mentioned",
+    "keyword_mentioned", "at_all", "other_sent", "other_at", "other_reply",
+    "other_qq", "other_keyword",
+)
+
 
 def _open_ro(path: Path) -> sqlite3.Connection:
     con = sqlite3.connect(sqlite_uri_ro(path), uri=True, timeout=10)
@@ -328,6 +334,28 @@ class ChatContext:
             add(expand_placeholders(x, {"my_uin": self.account_uin, "my_nickname": self.my_nickname or ""}))
         return names
 
+    def _collect_other_target_names(self, uid: str, uin: int, extra: Iterable[Any] = ()) -> List[str]:
+        names: List[str] = []
+        def add(x: Any) -> None:
+            s = _s(x).strip()
+            if s and "{" not in s and s not in names:
+                names.append(s)
+        for x in extra:
+            add(x)
+        infos: List[Dict[str, Any]] = []
+        if uid and uid in self.profile_by_uid:
+            infos.append(self.profile_by_uid[uid])
+        if uin and uin in self.profile_by_uin:
+            infos.append(self.profile_by_uin[uin])
+        for info in infos:
+            add(info.get("nick"))
+            add(info.get("remark"))
+        for (_g, muid), mem in self.members.items():
+            if (uid and muid == uid) or (uin and _i(mem.get("uin"), 0) == uin):
+                add(mem.get("card"))
+                add(mem.get("nick"))
+        return names
+
     # ---------- main extraction ----------
     def extract(self) -> Dict[str, Any]:
         self.load_lookups()
@@ -351,6 +379,54 @@ class ChatContext:
         ctx = {"my_uin": self.account_uin, "my_nickname": self.my_nickname or ""}
         rules = expand_placeholders(self.cfg.get("anchor_rules") or {}, ctx)
         window = max(0, _i(self.cfg.get("context_window"), 10))
+
+        # ----- extra anchor users (each with its own rules) -----
+        other_specs: List[Dict[str, Any]] = []
+        for raw in self.cfg.get("other_anchors") or []:
+            if not isinstance(raw, dict):
+                continue
+            uid_s = _s(raw.get("uid") or "").strip()
+            uin_s = _s(raw.get("uin") or "").strip()
+            if not uin_s:
+                info = self.profile_by_uid.get(uid_s) if uid_s else None
+                if info:
+                    uin_s = str(_i(info.get("uin"), 0) or "")
+            if uin_s.isdigit() and not uid_s:
+                info = self.profile_by_uin.get(_i(uin_s, 0))
+                if info:
+                    uid_s = _s(info.get("uid")).strip()
+            if not uin_s.isdigit():
+                uin_s = ""
+            uin_i = _i(uin_s, 0)
+            if not uin_i and not uid_s:
+                continue
+            if (uin_i and uin_i == self.account_uin) or (self.my_uid and uid_s == self.my_uid):
+                continue
+            rr = raw.get("rules") if isinstance(raw.get("rules"), dict) else {}
+            kws: List[str] = []
+            for x in rr.get("keywords") or []:
+                term = _s(x).strip()
+                if term and "{" not in term and term not in kws:
+                    kws.append(term)
+            at_names = self._collect_other_target_names(
+                uid_s, uin_i, [raw.get("name"), raw.get("remark"), raw.get("nick")]
+            )
+            other_specs.append(
+                {
+                    "name": _s(raw.get("name") or raw.get("remark") or raw.get("nick") or "他人").strip() or "他人",
+                    "uid": uid_s,
+                    "uin": uin_i,
+                    "user_sent": bool(rr.get("user_sent", True)),
+                    "at_user": bool(rr.get("at_user", True)),
+                    "reply_to_user": bool(rr.get("reply_to_user", True)),
+                    "qq_mentioned": bool(rr.get("qq_mentioned", True)) and bool(uin_i),
+                    "keywords": kws,
+                    "at_names": at_names,
+                    "include_at_all": bool(rr.get("include_at_all", False)),
+                }
+            )
+        if other_specs:
+            self.log.info("额外锚点用户: %s", ", ".join(f"{s['name']}({s['uin'] or s['uid']})" for s in other_specs))
 
         # ----- load message metadata (no blobs) -----
         base_cols = [
@@ -467,16 +543,27 @@ class ChatContext:
                     if m["is_me"]:
                         anchors[m["msg_id"]].add("self_sent")
 
+        for spec in other_specs:
+            if not spec["user_sent"]:
+                continue
+            for chat in chats.values():
+                for m in chat["msgs"]:
+                    if (spec["uid"] and m.get("sender_uid") == spec["uid"]) or (
+                        spec["uin"] and _i(m.get("sender_uin"), 0) == spec["uin"]
+                    ):
+                        anchors[m["msg_id"]].add("other_sent")
+
         # group_at_me_msg: code 6/7 = reply/@ me; 1/3 = @all (not anchor unless configured)
         at_me_enabled = bool(rules.get("at_me", True))
         include_at_all = bool(rules.get("include_at_all", False))
+        include_at_all_any = include_at_all or any(bool(s.get("include_at_all")) for s in other_specs)
         for mid, at in self.at_me_map.items():
             if mid not in meta_by_msgid:
                 continue
             code = at.get("code")
             if at_me_enabled and code in (6, 7):
                 anchors[mid].add("at_me")
-            if include_at_all and code in (1, 3, 7):
+            if include_at_all_any and code in (1, 3, 7):
                 anchors[mid].add("at_all")
 
         text_terms: List[str] = []
@@ -517,7 +604,16 @@ class ChatContext:
             prefilter_subs.append(("@" + n).encode("utf-8"))
         for k in keywords:
             prefilter_subs.append(k.encode("utf-8"))
-        if include_at_all:
+        for spec in other_specs:
+            if spec["qq_mentioned"] and spec["uin"]:
+                prefilter_subs.append(str(spec["uin"]).encode("utf-8"))
+            if spec["at_user"]:
+                for n in spec["at_names"]:
+                    prefilter_subs.append(("@ " + n).encode("utf-8"))
+                    prefilter_subs.append(("@" + n).encode("utf-8"))
+            for k in spec["keywords"]:
+                prefilter_subs.append(k.encode("utf-8"))
+        if include_at_all_any:
             prefilter_subs.append("@全体成员".encode("utf-8"))
         # dedupe preserving order
         seen_sub = set()
@@ -527,7 +623,8 @@ class ChatContext:
                 seen_sub.add(b)
                 uniq_subs.append(b)
 
-        reply_enabled = bool(rules.get("reply_to_me", True))
+        primary_reply_enabled = bool(rules.get("reply_to_me", True))
+        any_reply_scan = primary_reply_enabled or any(bool(s.get("reply_to_user")) for s in other_specs)
         render_cache: Dict[Tuple[str, int], Dict[str, Any]] = {}
 
         for table in ("c2c_msg_table", "group_msg_table"):
@@ -538,7 +635,7 @@ class ChatContext:
                 continue
             where_parts: List[str] = []
             params: List[Any] = []
-            if reply_enabled and "40850" in cols:
+            if any_reply_scan and "40850" in cols:
                 where_parts.append("[40850] > 0")
             for sub in uniq_subs:
                 where_parts.append("instr([40800], ?) > 0")
@@ -576,7 +673,7 @@ class ChatContext:
                     if preview_all and preview_all not in check_text:
                         check_text += " " + preview_all
 
-                    if reply_enabled:
+                    if primary_reply_enabled:
                         ruin = rendered.get("reply_to_uin")
                         ruid = rendered.get("reply_to_uid")
                         if (ruin and _i(ruin) == self.account_uin) or (
@@ -584,6 +681,8 @@ class ChatContext:
                         ):
                             anchors[mid].add("reply_to_me")
 
+                    reply_uin = _i(rendered.get("reply_to_uin"), 0)
+                    reply_uid = _s(rendered.get("reply_to_uid")).strip()
                     for term in text_terms:
                         if contains_text_term(check_text, term):
                             if term == str(self.account_uin):
@@ -600,11 +699,30 @@ class ChatContext:
                     if include_at_all and "@全体成员" in check_text:
                         anchors[mid].add("at_all")
 
+                    for spec in other_specs:
+                        if spec["reply_to_user"] and (
+                            (spec["uin"] and reply_uin == spec["uin"])
+                            or (spec["uid"] and reply_uid and reply_uid == spec["uid"])
+                        ):
+                            anchors[mid].add("other_reply")
+                        if spec["qq_mentioned"] and spec["uin"] and contains_text_term(check_text, str(spec["uin"])):
+                            anchors[mid].add("other_qq")
+                        if spec["at_user"]:
+                            for name in spec["at_names"]:
+                                if contains_at_name(check_text, name):
+                                    anchors[mid].add("other_at")
+                                    break
+                        for kw in spec["keywords"]:
+                            if kw in check_text:
+                                anchors[mid].add("other_keyword")
+                                break
+                        if spec["include_at_all"] and "@全体成员" in check_text:
+                            anchors[mid].add("at_all")
+
         self.log.info(
             "锚点统计: %d 条消息，原因 %s",
             len(anchors),
-            dict((k, sum(1 for v in anchors.values() if k in v)) for k in
-                 ("self_sent", "at_me", "reply_to_me", "qq_mentioned", "text_mentioned", "keyword_mentioned", "at_all")),
+            dict((k, sum(1 for v in anchors.values() if k in v)) for k in REASON_KEYS),
         )
 
         # ----- build context windows and merge into segments -----
@@ -812,7 +930,7 @@ class ChatContext:
 
         anchor_counts = {
             k: sum(1 for v in anchors.values() if k in v)
-            for k in ("self_sent", "at_me", "reply_to_me", "qq_mentioned", "text_mentioned", "keyword_mentioned", "at_all")
+            for k in REASON_KEYS
         }
         stats = {
             "scanned_messages": scanned,

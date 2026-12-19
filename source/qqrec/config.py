@@ -47,6 +47,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "onboarding_done": False,
     "last_seen_version": "",
     "skip_update_version": "",
+    "other_anchors": [],
 }
 
 
@@ -148,6 +149,8 @@ def _normalize_loaded(raw: Dict[str, Any]) -> Dict[str, Any]:
     merged["account_uin"] = str(merged.get("account_uin") or "").strip()
     if not isinstance(merged.get("anchor_rules"), dict):
         merged["anchor_rules"] = copy.deepcopy(DEFAULT_CONFIG["anchor_rules"])
+    if not isinstance(merged.get("other_anchors"), list):
+        merged["other_anchors"] = []
     return merged
 
 

@@ -126,6 +126,11 @@
     text_mentioned: { label: '正文提及', color: '#4f9170', icon: 'zap' },
     keyword_mentioned: { label: '关键词', color: '#4f9170', icon: 'zap' },
     at_all: { label: '@全体', color: '#7d7b73', icon: 'users' },
+    other_sent: { label: '他人发言', color: '#8a6a4f', icon: 'message' },
+    other_at: { label: '他人被@', color: '#b06786', icon: 'star' },
+    other_reply: { label: '回复他人', color: '#5f7fa8', icon: 'reply' },
+    other_qq: { label: '提到他人QQ号', color: '#a18945', icon: 'zap' },
+    other_keyword: { label: '他人关键词', color: '#6b8f5a', icon: 'zap' },
   };
 
   const KIND_META = {

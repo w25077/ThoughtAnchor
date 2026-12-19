@@ -15,10 +15,13 @@
 | account_uin | 要记录的 QQ 号；留空自动选择最近活跃账号目录 |
 | qq_data_root | QQ 数据根目录；留空默认 `%USERPROFILE%\Documents\Tencent Files` |
 | context_window | 锚点上下文条数（0–100，界面可调 0–50，默认 10）：每个锚点前后各取 N 条消息 |
-| anchor_rules | 锚点规则：self_sent / at_me / reply_to_me / text_terms / keywords / at_me_names / include_at_all |
+| anchor_rules | 我的锚点规则：self_sent / at_me / reply_to_me / text_terms / keywords / at_me_names / include_at_all |
+| other_anchors | 其他人的锚点用户列表；每项含 uin / uid / name / remark / nick / is_friend / group_count 以及独立的 rules（user_sent / at_user / reply_to_user / qq_mentioned / keywords / include_at_all） |
 | schedule_time | 每日自动抓取时间（HH:mm） |
 | timezone | 时区；留空使用系统时区 |
 | onboarding_done | 是否已完成首次使用引导 |
+| last_seen_version | 已显示过更新公告的版本 |
+| skip_update_version | 自动更新弹窗中勾选「本次更新不再弹出」时跳过的版本 |
 | log_level | 日志级别 |
 
 ## 表关系

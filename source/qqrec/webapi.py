@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
 from . import __version__
+from . import people as people_service
 from . import update as update_service
 from . import winmem
 from .config import CONTEXT_MAX, CONTEXT_MIN, PROJECT_ROOT, load_config, resolve_data_dir, resolve_qq_data_root, save_config
@@ -904,6 +905,58 @@ def _normalize_string_list(value: Any, max_items: int = 50, max_len: int = 200) 
     return out
 
 
+def _normalize_other_anchor_rules(raw: Any, uin: str) -> Dict[str, Any]:
+    raw = raw if isinstance(raw, dict) else {}
+    return {
+        "user_sent": _bool_param(raw.get("user_sent"), True),
+        "at_user": _bool_param(raw.get("at_user"), True),
+        "reply_to_user": _bool_param(raw.get("reply_to_user"), True),
+        "qq_mentioned": _bool_param(raw.get("qq_mentioned"), True) and bool(uin),
+        "keywords": _normalize_string_list(raw.get("keywords"), 50, 200),
+        "include_at_all": _bool_param(raw.get("include_at_all"), False),
+    }
+
+
+def _normalize_other_anchors(value: Any, self_uin: str = "") -> List[Dict[str, Any]]:
+    if not isinstance(value, (list, tuple)):
+        return []
+    out: List[Dict[str, Any]] = []
+    seen_uins = set()
+    seen_uids = set()
+    for raw in value:
+        if not isinstance(raw, dict):
+            continue
+        uin = _s(raw.get("uin") or "").strip()
+        if not re.fullmatch(r"\d{5,15}", uin):
+            uin = ""
+        uid = _s(raw.get("uid") or "").strip()[:160]
+        if not uin and not uid:
+            continue
+        if self_uin and uin == self_uin:
+            continue
+        if (uin and uin in seen_uins) or (uid and uid in seen_uids):
+            continue
+        if uin:
+            seen_uins.add(uin)
+        if uid:
+            seen_uids.add(uid)
+        out.append(
+            {
+                "uin": uin,
+                "uid": uid,
+                "name": _s(raw.get("name") or "").strip()[:80] or (uin or uid),
+                "remark": _s(raw.get("remark") or "").strip()[:80],
+                "nick": _s(raw.get("nick") or "").strip()[:80],
+                "is_friend": _bool_param(raw.get("is_friend"), False),
+                "group_count": max(0, min(100000, _i(raw.get("group_count"), 0))),
+                "rules": _normalize_other_anchor_rules(raw.get("rules"), uin),
+            }
+        )
+        if len(out) >= 100:
+            break
+    return out
+
+
 def _public_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
     ar = cfg.get("anchor_rules") or {}
     return {
@@ -919,6 +972,9 @@ def _public_config(cfg: Dict[str, Any]) -> Dict[str, Any]:
             "at_me_names": list(ar.get("at_me_names") or []),
             "include_at_all": bool(ar.get("include_at_all", False)),
         },
+        "other_anchors": _normalize_other_anchors(
+            cfg.get("other_anchors") or [], _s(cfg.get("account_uin") or "").strip()
+        ),
         "schedule_time": _s(cfg.get("schedule_time") or "23:30"),
         "timezone": _s(cfg.get("timezone") or ""),
         "onboarding_done": bool(cfg.get("onboarding_done", False)),
@@ -1035,6 +1091,10 @@ def api_settings_set(body: Dict[str, Any]) -> Dict[str, Any]:
         if "at_me_names" in raw:
             cur["at_me_names"] = _normalize_string_list(raw.get("at_me_names"), 50, 100)
         cfg["anchor_rules"] = cur
+    if "other_anchors" in body:
+        cfg["other_anchors"] = _normalize_other_anchors(
+            body.get("other_anchors"), _s(cfg.get("account_uin") or "").strip()
+        )
     if "onboarding_done" in body:
         cfg["onboarding_done"] = _bool_param(body.get("onboarding_done"), False)
     if "schedule_time" in body:
@@ -1102,6 +1162,11 @@ REASON_LABELS = {
     "text_mentioned": "正文提及",
     "keyword_mentioned": "关键词",
     "at_all": "@全体成员",
+    "other_sent": "他人发言",
+    "other_at": "他人被@",
+    "other_reply": "回复他人",
+    "other_qq": "提到他人QQ号",
+    "other_keyword": "他人关键词",
 }
 KIND_LABELS = {
     "text": "文本",
@@ -2265,6 +2330,12 @@ class Handler(BaseHTTPRequestHandler):
                     self._send_json(update_service.check_for_update(force=manual))
                 except update_service.UpdateError as exc:
                     raise ApiError(str(exc), 502)
+            elif path == "/api/anchor-users/candidates":
+                try:
+                    data = people_service.list_candidates_for_config(load_config(), _data_dir(), log=LOG)
+                except Exception as exc:
+                    raise ApiError(f"读取 QQ 好友与群成员失败：{exc}", 502)
+                self._send_json({"ok": True, **data})
             elif path == "/api/ai/config":
                 self._send_json(api_ai_config_get())
             elif path == "/api/ai/evaluations":
