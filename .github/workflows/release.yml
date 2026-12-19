@@ -5,6 +5,11 @@ on:
     tags:
       - "v*"
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to rebuild and upload (optional, e.g. v1.2.1)"
+        required: false
+        default: ""
 
 permissions:
   contents: write
@@ -35,11 +40,24 @@ jobs:
           $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath "ThoughtAnchor.exe").Hash.ToLower()
           Set-Content -LiteralPath "SHA256SUMS.txt" -Value "$hash  ThoughtAnchor.exe" -Encoding ascii
 
-      - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+      - name: Create or update GitHub Release
+        if: startsWith(github.ref, 'refs/tags/') || (github.event_name == 'workflow_dispatch' && github.event.inputs.tag != '')
         shell: powershell
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $tag = "${{ github.ref_name }}"
-          gh release create $tag "ThoughtAnchor.exe" "SHA256SUMS.txt" --title "ThoughtAnchor $tag" --notes-file release-notes.md
+          if ("${{ github.event.inputs.tag }}" -ne "") { $tag = "${{ github.event.inputs.tag }}" }
+          if (-not $tag.StartsWith("v")) { throw "release tag must start with v" }
+          $existing = gh release view $tag --json url 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            Write-Host "Release $tag already exists; updating notes and uploading assets."
+            gh release edit $tag --title "ThoughtAnchor $tag" --notes-file release-notes.md
+            if ($LASTEXITCODE -ne 0) { throw "gh release edit failed" }
+            gh release upload $tag "ThoughtAnchor.exe" "SHA256SUMS.txt" --clobber
+            if ($LASTEXITCODE -ne 0) { throw "gh release upload failed" }
+          } else {
+            Write-Host "Creating release $tag."
+            gh release create $tag "ThoughtAnchor.exe" "SHA256SUMS.txt" --title "ThoughtAnchor $tag" --notes-file release-notes.md --latest
+            if ($LASTEXITCODE -ne 0) { throw "gh release create failed" }
+          }
